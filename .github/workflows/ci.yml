@@ -24,6 +24,29 @@ permissions:
   actions: read
 
 jobs:
+  windows:
+    name: Windows — сборка, пути и закрытие SQLite
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          cache: npm
+          node-version: '24'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: npm ci
+      - run: npm run build
+      - name: Проверить пути, запуск Python и завершение сервера после поиска
+        run: >-
+          node --test --test-concurrency=2
+          tests/close-test-server.test.js tests/duplicate-keys-parity.test.js
+          tests/dockerfile-src.test.js tests/i18n.test.js tests/skin-samples.test.js
+          tests/design-system.test.js tests/list-limits.test.js tests/ui-legacy-auth.test.js
+
   # одна задача на всё, кроме e2e: GitHub округляет каждую задачу до минуты вверх, три задачи стоили 8 минут
   # при 5 минутах работы.
   # Что поменялось с последнего зелёного прогона: только документация — тесты и образ пропускаем
