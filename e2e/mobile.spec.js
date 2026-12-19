@@ -216,10 +216,12 @@ test('телефон: «База» — контакты и компании сп
   await expect(page.getByRole('checkbox')).toHaveCount(0);
   await page.getByRole('tab', { name: 'Компании' }).click();
   await expect(page).toHaveURL(/\/companies$/);
-  await expect(page.locator('.m-row', { hasText: company.name })).toBeVisible();
+  // Пока вкладка загружается, компания ещё видна в подписи контакта. Нужна строка с её названием.
+  const companyName = page.locator('.m-row-body b').and(page.getByText(company.name, { exact: true }));
+  await expect(companyName).toBeVisible();
   await page.getByRole('button', { name: 'Без сделок' }).click();
   await expect(page.getByRole('button', { name: 'Без сделок' })).toHaveAttribute('aria-pressed', 'true');
-  await page.locator('.m-row', { hasText: company.name }).click();
+  await companyName.click();
   await expect(page).toHaveURL(new RegExp(`/companies/${company.id}$`));
 });
 
@@ -233,7 +235,20 @@ test('телефон: выполнение задачи — панель сни�
   const deal = await api.createDeal(uniqueName('Панель'), first.id);
   await api.post('/api/tasks', { title: 'Отправить счёт', deal_id: deal.id, due_at: at(2) });
   await page.goto(`/deals/${deal.id}`);
-  expect(await page.locator('main.main').evaluate(el => getComputedStyle(el).overscrollBehaviorY)).toBe('none');
+  const main = page.locator('.app-shell.is-phone main.main');
+  await expect(main).toBeVisible();
+  if (await page.evaluate(() => CSS.supports('overscroll-behavior-y', 'none'))) {
+    await expect(main).toHaveCSS('overscroll-behavior-y', 'none');
+  } else {
+    // WebKit на Windows не разбирает это свойство. Проверяем правило в загруженном CSS сборки.
+    const css = await page.evaluate(async () => {
+      const sheets = Array.from(document.styleSheets).filter(
+        sheet => sheet.href && new URL(sheet.href).origin === location.origin,
+      );
+      return Promise.all(sheets.map(sheet => fetch(sheet.href).then(response => response.text())));
+    });
+    expect(css.join('\n')).toMatch(/\.app-shell\.is-phone\s+\.main\s*\{[^}]*overscroll-behavior-y:\s*none\b/);
+  }
 
   await page.locator('.phone-tasks').getByRole('button', { name: 'Выполнить' }).click();
   const sheet = page.getByRole('dialog', { name: 'Задача выполнена' });

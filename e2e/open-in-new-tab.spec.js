@@ -84,7 +84,7 @@ test('задачи: «Объект» — ссылка, правая кнопка
   const task = await api.post('/api/tasks', {
     title,
     deal_id: deal.id,
-    due_at: new Date(Date.now() + 3600_000).toISOString(),
+    due_at: new Date(new Date().setHours(12, 0, 0, 0)).toISOString(),
   });
   await page.goto('/tasks');
   await page.getByLabel('Поиск и фильтр').fill(title);
@@ -122,5 +122,6 @@ test('задачи: «Объект» — ссылка, правая кнопка
 
   await page.getByRole('button', { name: 'Календарь задач' }).click();
   await page.locator('.task-periods').getByRole('button', { name: 'День' }).click();
+  await expect(page.locator('.tc-calendar-head-day')).toHaveCount(1);
   await openedFrom(page.locator('.tc-calendar-event', { hasText: title }).first());
 });

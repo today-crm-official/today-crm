@@ -22,23 +22,26 @@ const browsers = [
 ].filter(browser => !process.env.E2E_BROWSER || browser.name === process.env.E2E_BROWSER);
 if (!browsers.length) throw new Error(`E2E_BROWSER=${process.env.E2E_BROWSER}: такого браузера нет (chromium, webkit)`);
 
+// На Windows холодный запуск WebKit и отрисовка большой доски занимают больше времени.
+const localWindows = process.platform === 'win32' && !process.env.CI;
+
 export default defineConfig({
   testDir: 'e2e',
-  timeout: 30_000,
+  timeout: localWindows ? 90_000 : 30_000,
   // карантин: тесты с @flaky в названии не идут в основной прогон, их гоняет `npm run e2e:flaky` (E2E_FLAKY=1)
   grepInvert: process.env.E2E_FLAKY ? undefined : /@flaky/,
   forbidOnly: Boolean(process.env.CI),
   retries: process.env.CI ? 1 : 0,
   // без явного числа Playwright берёт половину ядер: на машине GitHub (2 ядра) — один поток, e2e шли 28–30 мин
   // при пределе 30. Два потока на браузер; локально — по ядрам Мака
-  workers: process.env.CI ? 2 : undefined,
+  workers: process.env.CI ? 2 : localWindows ? 1 : undefined,
   reporter: process.env.CI ? [['github'], ['html', { open: 'never' }]] : 'list',
   use: { locale: 'ru-RU', timezoneId: 'Europe/Moscow', trace: 'retain-on-failure', screenshot: 'only-on-failure' },
   // снимки экранов (e2e/visual.spec.js) сравниваются только в CI на Linux: на машине разработчика шрифты рисуются иначе
   ignoreSnapshots: !process.env.CI,
   // недостающий эталон CI записывает, а не падает; записанные выкладываются архивом visual-snapshots
   updateSnapshots: 'missing',
-  expect: { timeout: 5_000, toHaveScreenshot: { maxDiffPixelRatio: 0.002 } },
+  expect: { timeout: localWindows ? 15_000 : 5_000, toHaveScreenshot: { maxDiffPixelRatio: 0.002 } },
   projects: browsers.map(({ name, port, use }) => ({
     name,
     use: { ...use, viewport: { width: 1600, height: 900 }, baseURL: `http://127.0.0.1:${port}` },

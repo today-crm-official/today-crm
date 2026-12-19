@@ -38,7 +38,7 @@ test('включил на странице задач — уведомление
   await page.waitForTimeout(500);
   expect(await page.evaluate(name => window.__notes.filter(note => note.title === name).length, title)).toBe(0);
 
-  await page.goto('/settings');
+  await page.goto('/settings#general');
   await expect(page.getByText('Напоминания о задачах')).toBeVisible();
   await expect(page.getByText('Включены')).toBeVisible();
 });

@@ -59,6 +59,9 @@ rmSync(directory, { recursive: true, force: true });
 
 ## Тесты интерфейса (e2e)
 
+Локально для проекта Chromium нужен установленный Google Chrome. После `npm ci` и при обновлении Playwright
+установите его версию WebKit командой `npx playwright install webkit`. Без неё все сценарии WebKit упадут при запуске браузера.
+
 ```bash
 npm run build                                   # e2e идут по собранному dist/
 npm run test:e2e                                # Chromium и WebKit

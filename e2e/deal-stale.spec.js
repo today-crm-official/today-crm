@@ -15,7 +15,10 @@ test('поздний ответ сервера не стирает только 
   await page.route(new RegExp(`/api/deals/${deal.id}$`), async route => {
     if (route.request().method() !== 'GET') {
       saved = true;
-      return route.continue();
+      // Отправляем запись тем же клиентом, что и чтение: WebKit на Windows может потерять тело PATCH при route.continue().
+      const response = await route.fetch();
+      expect(response.ok()).toBeTruthy();
+      return route.fulfill({ response });
     }
     const late = !saved;
     try {

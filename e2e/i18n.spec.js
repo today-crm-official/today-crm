@@ -12,7 +12,7 @@ test('свой язык: English и Srpski, тип задачи в базе по
     role_id: (await api.get('/api/roles')).find(r => r.kind === 'owner').id,
   });
   await page.request.post('/api/login', { data: { email, password: 'lang-tester-password' } });
-  await page.goto('/settings');
+  await page.goto('/settings#general');
   const mine = page.getByRole('button', { name: /^Мой язык/ });
   await mine.click();
   await page.getByRole('option', { name: 'English' }).click();
@@ -31,10 +31,10 @@ test('свой язык: English и Srpski, тип задачи в базе по
   // сербский и обратно «как у CRM»; открытая CRM сама перезагрузится на новый язык — уходим с неё, чтобы не гоняться
   await page.goto('about:blank');
   await page.request.put('/api/me/lang', { data: { lang: 'sr' } });
-  await page.goto('/settings');
+  await page.goto('/settings#general');
   await expect(page.getByRole('navigation').getByRole('link', { name: 'Poslovi' })).toBeVisible();
   await page.goto('about:blank');
   await page.request.put('/api/me/lang', { data: { lang: '' } });
-  await page.goto('/settings');
+  await page.goto('/settings#general');
   await expect(page.getByRole('navigation').getByRole('link', { name: 'Сделки' })).toBeVisible();
 });

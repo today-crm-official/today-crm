@@ -30,10 +30,16 @@ class Api {
   // 429 — переждать, сколько сказал сервер: сотрудник у всех тестов сервера один, а звонков и сообщений ему можно
   // 30 в минуту (server/comms/actions.js), и подряд идущие тесты переписки упирались в предел
   async call(method, url, data) {
-    let response = await this.request.fetch(url, { method, data });
-    while (response.status() === 429) {
+    // Playwright повторит чтение один раз, если сервер закрыл соединение (ECONNRESET).
+    const send = () => this.request.fetch(url, { method, data, maxRetries: method === 'GET' ? 1 : 0 });
+    let response = await send();
+    // После тяжёлой записи сервер может попросить повторить чтение. Запись при 503 не повторяем.
+    while (
+      response.status() === 429 ||
+      (method === 'GET' && response.status() === 503 && response.headers()['retry-after'])
+    ) {
       await new Promise(wake => setTimeout(wake, Number(response.headers()['retry-after'] || 1) * 1000));
-      response = await this.request.fetch(url, { method, data });
+      response = await send();
     }
     expect(response.ok(), `${method} ${url}: ${response.status()} ${await response.text()}`).toBeTruthy();
     return response.json();

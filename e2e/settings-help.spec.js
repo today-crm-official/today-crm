@@ -20,7 +20,7 @@ test('настройки: кнопка «Помощь с настройкой» 
 // отдельной строкой, «Значков» в меню нет; название в шапке ведёт на промо-сайт
 test('настройки: разделы в папках, без «Значков», название — ссылка на промо-сайт', async ({ page }) => {
   await page.setViewportSize(WIDE);
-  await page.goto('/settings');
+  await page.goto('/settings#general');
   const nav = page.locator('.settings-nav');
   await expect(nav.locator('.settings-folder')).toHaveText(['Аккаунт', 'Команда', 'Сделки', 'Данные', /^Система/]);
   await expect(nav.locator('.settings-folder', { hasText: 'Аккаунт' })).toHaveAttribute('aria-expanded', 'true');

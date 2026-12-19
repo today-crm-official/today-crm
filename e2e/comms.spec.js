@@ -222,7 +222,8 @@ test('без подключений нет ни кнопок звонка чер
   await expect(panel.getByRole('menu', { name: 'Написать' })).not.toContainText('в CRM');
 });
 
-test('звонок из API виден в ленте: направление, номер, длительность, плеер играет (запрос к записи — 206)', async ({
+test('звонок из API виден в ленте: направление, номер, длительность, плеер и запрос к записи с Range (206)', async ({
+  browserName,
   page,
   api,
   request,
@@ -246,21 +247,29 @@ test('звонок из API виден в ленте: направление, н
   await expect(page.locator('.journal-row', { has: entry }).locator('.comms-rail .comms-ico-in')).toHaveCount(1);
   const player = entry.getByRole('group', { name: 'Запись звонка' });
   await expect(player).toContainText('0:00 / 2:37');
-  // первый запрос плеера: Chromium и WebKit на macOS просят кусок (Range) и получают 206, WebKit на Linux (GStreamer)
-  // с начала файла идёт без Range и получает 200 — в CI тест ждал 206 до таймаута. Ждём любой удачный
-  // ответ, а перемотку через CRM проверяем запросом с Range ниже
-  const recorded = page.waitForResponse(reply => reply.url().includes('/recording') && reply.ok());
-  await player.getByRole('button', { name: 'Слушать' }).click();
-  const recording = await recorded;
-  await expect(player.getByRole('button', { name: 'Пауза' })).toBeVisible();
-  const part = await page.request.get(recording.url(), { headers: { Range: 'bytes=100-199' } });
+  const audio = player.locator('audio');
+  const recording = await audio.evaluate(el => el.src);
+  expect(recording).toMatch(/\/recording$/);
+  await test.step('Воспроизведение звонка', async step => {
+    step.skip(
+      browserName === 'webkit' && process.platform === 'win32',
+      'Системный плеер Windows запрашивает запись без cookie сессии WebKit',
+    );
+    await player.getByRole('button', { name: 'Слушать' }).click();
+    await expect.poll(() => audio.evaluate(el => el.currentTime)).toBeGreaterThan(0);
+    await expect(player.getByRole('button', { name: 'Пауза' })).toBeVisible();
+    await player.getByRole('button', { name: 'Скорость 1×' }).click();
+    await expect(player.getByRole('button', { name: 'Скорость 1,5×' })).toBeVisible();
+  });
+  const file = await page.request.get(recording);
+  expect(file.status()).toBe(200);
+  expect((await file.body()).equals(wavs.get(157))).toBe(true);
+  const part = await page.request.get(recording, { headers: { Range: 'bytes=100-199' } });
   expect(part.status()).toBe(206);
   expect(part.headers()['content-range']).toMatch(/^bytes 100-199\/\d+$/);
   expect((await part.body()).length).toBe(100);
   // длина из файла записи совпадает с длительностью звонка
   await expect(player).toContainText('/ 2:37');
-  await player.getByRole('button', { name: 'Скорость 1×' }).click();
-  await expect(player.getByRole('button', { name: 'Скорость 1,5×' })).toBeVisible();
   if (SHOTS) await page.locator('.detail-timeline').screenshot({ path: `${SHOTS}/deal-call.png` });
 });
 

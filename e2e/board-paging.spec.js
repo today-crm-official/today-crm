@@ -1,7 +1,7 @@
 // Доска на большой воронке: числа колонок считает сервер, карточки приходят по 50 и подгружаются при прокрутке,
 // «выбрать все» в массовых действиях берёт все сделки по фильтру, а не только загруженные.
 import { test, expect, uniqueName } from './fixtures.js';
-import { WIDE, column } from './board.js';
+import { WIDE, column, massActions } from './board.js';
 
 test.beforeEach(async ({ page }) => {
   await page.setViewportSize(WIDE);
@@ -37,8 +37,7 @@ test('колонка на 70 сделок: число с сервера, кар�
   // перезагрузка до записи вернёт «6 Пачка…» из адреса, поиск придёт после «выбрать все» и снимет выбор
   await expect(page).not.toHaveURL(/[?&]q=/);
   await page.reload();
-  await page.getByRole('button', { name: 'Ещё', exact: true }).click();
-  await page.getByText('Массовые действия').click();
+  await massActions(page, `${prefix} 69`);
   await col.getByRole('checkbox', { name: `Выбрать сделку ${prefix} 69`, exact: true }).check();
   await page.getByRole('button', { name: 'выбрать все 70' }).click();
   await expect(page.locator('.tc-bulk-sum')).toContainText('Выбрано 70');
