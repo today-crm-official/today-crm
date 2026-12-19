@@ -1,5 +1,6 @@
 // Выгрузка из ОМА для «Переезда из ОМА»: порт tools/import/amo_export.py на поддельном аккаунте (tests/fixtures/amo).
 import assert from 'node:assert/strict';
+import { assertPrivateFile } from './file-permissions.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -232,20 +233,24 @@ test('onProgress получает шаги', async () => {
     assert.ok(steps.includes(s), s);
 });
 
-test('права: папка 700, файлы 600', async () => {
-  const { client } = setup();
-  const dir = path.join(tmp(), 'job');
-  const old = process.umask(0o000);
-  try {
-    await exportPipeline(client, 1, dir, { files: 'all' });
-  } finally {
-    process.umask(old);
-  }
-  assert.equal(mode(dir), 0o700);
-  assert.equal(mode(path.join(dir, 'files')), 0o700);
-  for (const f of fs.readdirSync(dir)) if (f.endsWith('.json')) assert.equal(mode(path.join(dir, f)), 0o600, f);
-  for (const f of fs.readdirSync(path.join(dir, 'files'))) assert.equal(mode(path.join(dir, 'files', f)), 0o600, f);
-});
+test(
+  'права: папка 700, файлы 600',
+  { skip: process.platform === 'win32' && 'Windows не поддерживает права POSIX' },
+  async () => {
+    const { client } = setup();
+    const dir = path.join(tmp(), 'job');
+    const old = process.umask(0o000);
+    try {
+      await exportPipeline(client, 1, dir, { files: 'all' });
+    } finally {
+      process.umask(old);
+    }
+    assert.equal(mode(dir), 0o700);
+    assert.equal(mode(path.join(dir, 'files')), 0o700);
+    for (const f of fs.readdirSync(dir)) if (f.endsWith('.json')) assert.equal(mode(path.join(dir, f)), 0o600, f);
+    for (const f of fs.readdirSync(path.join(dir, 'files'))) assert.equal(mode(path.join(dir, 'files', f)), 0o600, f);
+  },
+);
 
 test('exportLoose на 2000 контактов: пишет страницы по ходу, не копит весь список', async () => {
   const dir = path.join(tmp(), 'loose');
@@ -283,7 +288,7 @@ test('exportLoose на 2000 контактов: пишет страницы по
     read(dir, 'companies.json').map(c => c.id),
     [22],
   );
-  assert.equal(mode(path.join(dir, 'contacts.json')), 0o600);
+  assertPrivateFile(fs.statSync(path.join(dir, 'contacts.json')));
   assert.equal(
     fs.readdirSync(dir).some(f => f.endsWith('.tmp')),
     false,
@@ -394,16 +399,18 @@ test('I-1: 401 на файле и на аккаунте — это токен: A
   assert.equal(fs.existsSync(path.join(dir, 'files_failed.json')), false);
 });
 
-test('ошибка диска CRM при записи файла останавливает выгрузку сразу, со своим текстом, без счёта сбоев ОМА', async () => {
+test('ошибка диска CRM при записи файла останавливает выгрузку сразу, со своим текстом, без счёта сбоев ОМА', async t => {
   const { client, counter } = setup();
   const dir = path.join(tmp(), 'job');
   const filesDir = path.join(dir, 'files');
-  // папка файлов закрывается на запись после подготовки, перед шагом событий
-  const onProgress = info => {
-    if (info.step === 'events') fs.chmodSync(filesDir, 0o500);
-  };
-  const err = await exportPipeline(client, 1, dir, { files: 'all', onProgress }).catch(e => e);
-  fs.chmodSync(filesDir, 0o700);
+  // chmod не запрещает запись в Windows и при запуске от root.
+  const { open } = fs.promises;
+  t.mock.method(fs.promises, 'open', async (file, ...args) => {
+    if (path.dirname(file) === filesDir && file.endsWith('.tmp'))
+      throw Object.assign(new Error('No space left'), { code: 'ENOSPC' });
+    return open(file, ...args);
+  });
+  const err = await exportPipeline(client, 1, dir, { files: 'all' }).catch(e => e);
   assert.ok(isDiskError(err), String(err));
   assert.match(err.message, /диск/);
   assert.equal(err.message.includes(dir), false, 'путь на сервере в текст не попадает');
@@ -426,7 +433,7 @@ test('I1: большой файл качается потоком: на диск
   const s = await exportPipeline(client, 1, dir, { files: 'all' });
   assert.equal(s.files, 2);
   assert.equal(fs.statSync(path.join(dir, 'files', '5')).size, bytes);
-  assert.equal(mode(path.join(dir, 'files', '5')), 0o600);
+  assertPrivateFile(fs.statSync(path.join(dir, 'files', '5')));
   assert.ok(seen[0] >= 58 * 65536, `к 60-му куску во временном файле ${seen[0]} байт`);
   assert.deepEqual(filesIn(dir), ['5', '7']);
 });

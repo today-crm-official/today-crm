@@ -1,6 +1,7 @@
 // Резервные копии (scripts/backup.mjs): сборка из открытой базы, опись с размером и SHA-256, проверка копии на порчу
 // и подмену, восстановление на пустое место, откат поверх текущих данных, чистка старых копий.
 import assert from 'node:assert/strict';
+import { assertPrivateFile } from './file-permissions.mjs';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { mkdir, readdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
@@ -72,7 +73,7 @@ test('копия открытой базы в режиме WAL: опись с р
     assert.equal(readValue(join(copy, 'today-crm.db'), 'PRAGMA journal_mode'), 'delete');
     assert.equal(readValue(join(copy, 'today-crm.db'), 'SELECT count(*) FROM notes'), 2);
     // права: копия читается только владельцем
-    assert.equal((await stat(join(copy, 'uploads', 'deal-1', 'смета.txt'))).mode & 0o777, 0o600);
+    assertPrivateFile(await stat(join(copy, 'uploads', 'deal-1', 'смета.txt')));
   } finally {
     live.close();
   }
@@ -161,7 +162,7 @@ test('восстановление на пустое место; занятое 
     await readFile(join(target.uploads, 'deal-1', 'смета.txt'), 'utf8'),
     'вложение: запись для восстановления',
   );
-  assert.equal((await stat(target.database)).mode & 0o777, 0o600);
+  assertPrivateFile(await stat(target.database));
   await assert.rejects(() => restoreBackup(copy, target), /уже существует/);
 
   // копия испорчена: восстановление ничего не создаёт

@@ -448,8 +448,11 @@ test('Вебхук стирается, повтор не дублирует да
 async function connectProxy(t, hosts, handle, refuse) {
   const key = path.join(root, 'proxy.key'),
     cert = path.join(root, 'proxy.crt');
+  // В Git for Windows есть OpenSSL, но его каталог обычно не входит в PATH.
+  const bundled = path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Git', 'usr', 'bin', 'openssl.exe');
+  const openssl = process.platform === 'win32' && fs.existsSync(bundled) ? bundled : 'openssl';
   execFileSync(
-    'openssl',
+    openssl,
     [
       'req',
       '-x509',

@@ -3,6 +3,7 @@
 // проверяют tests/cloud-telegram-*.test.js, здесь — только то, чем своя установка отличается.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { assertPrivateFile } from './file-permissions.mjs';
 import Database from 'better-sqlite3';
 import express from 'express';
 import { once } from 'node:events';
@@ -47,7 +48,7 @@ test('коннектор: ключ создаётся один раз с пра�
   const dir = mkdtempSync(join(tmpdir(), 'tg-connector-'));
   const first = loadKey(dir);
   assert.equal(first.length, 32);
-  assert.equal(statSync(join(dir, 'telegram.key')).mode & 0o777, 0o600);
+  assertPrivateFile(statSync(join(dir, 'telegram.key')));
   assert.deepEqual(loadKey(dir), first);
   writeFileSync(join(dir, 'telegram.key'), 'short');
   assert.throws(() => loadKey(dir), /повреждён/);

@@ -2,6 +2,7 @@
 // примечания, звонки, файлы, задачи, доступ к воронке сотрудникам с ролью «только назначенные воронки».
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { assertPrivateFile } from './file-permissions.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -231,7 +232,7 @@ test('воронка 1: этапы с видами, сделки на этапа
   );
   for (const f of files) {
     assert.match(f.stored_name, /^[0-9a-f]{48}$/);
-    assert.equal(fs.statSync(path.join(uploadDir, f.stored_name)).mode & 0o777, 0o600);
+    assertPrivateFile(fs.statSync(path.join(uploadDir, f.stored_name)));
     assert.equal(fs.readFileSync(path.join(uploadDir, f.stored_name), 'utf8').startsWith('FILE:'), true);
   }
   // задачи
@@ -523,7 +524,14 @@ test('I3: id примечания «../x» и ссылка-символьная 
   fs.writeFileSync(secret, 'TOP SECRET');
   fs.writeFileSync(path.join(path.dirname(dir), 'x'), 'outside');
   fs.rmSync(path.join(dir, 'files', '7'));
-  fs.symlinkSync(secret, path.join(dir, 'files', '7'));
+  const link = path.join(dir, 'files', '7');
+  try {
+    fs.symlinkSync(secret, link);
+  } catch (err) {
+    // Без права на создание символьных ссылок Windows разрешает ссылку на каталог.
+    if (process.platform !== 'win32' || err.code !== 'EPERM') throw err;
+    fs.symlinkSync(path.dirname(secret), link, 'junction');
+  }
   patchExport(dir, 'notes', n =>
     n.leads.push({
       id: '../../x',

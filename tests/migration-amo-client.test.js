@@ -1,6 +1,7 @@
 // Клиент API ОМА для «Переезда из ОМА»: адрес аккаунта, повторы и пауза между запросами, токен не утекает,
 // скачивание файлов только с хостов хранилища ОМА и не в частные сети.
 import assert from 'node:assert/strict';
+import { assertPrivateFile } from './file-permissions.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -589,7 +590,7 @@ test('download в файл: 8 МБ пишутся по ходу чтения, в
   const out = await c.download('https://drive-b.amocrm.ru/x', { maxBytes: total, to });
   assert.deepEqual(out, { bytes: total });
   assert.equal(fs.statSync(to).size, total);
-  assert.equal(fs.statSync(to).mode & 0o777, 0o600);
+  assertPrivateFile(fs.statSync(to));
   // куски ложатся на диск по мере прихода: к середине потока в файле уже почти половина (до двух кусков в очереди)
   const [mid, size] = onDisk[64];
   assert.equal(mid, 64);
