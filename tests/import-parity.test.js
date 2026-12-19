@@ -1,6 +1,6 @@
 // Сверка с Python: на одинаковых копиях одной базы скрипты tools/import/sheet_new_deals.py и
 // sheet_update_deals.py и серверные движки JS дают одну и ту же базу (без времён и источника via). Известные расхождения
-// (регистр юникода) — отдельным тестом. Тест пропускается, если нет python3.
+// (регистр юникода) — отдельным тестом. Тест пропускается, если нет Python 3.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -14,8 +14,9 @@ import { parseSettings } from '../server/import/settings.js';
 import { registerImportFunctions } from '../server/import/db-functions.js';
 import { computePlan } from '../server/import/run.js';
 
-const hasPython = spawnSync('python3', ['--version']).status === 0;
-const opts = { skip: hasPython ? false : 'нет python3' };
+const pythonCmd = process.platform === 'win32' ? 'python' : 'python3';
+const hasPython = spawnSync(pythonCmd, ['--version']).status === 0;
+const opts = { skip: hasPython ? false : 'нет ' + pythonCmd };
 process.env.NODE_ENV = 'test';
 const dir = mkdtempSync(join(tmpdir(), 'today-import-parity-'));
 process.on('exit', () => rmSync(dir, { recursive: true, force: true }));
@@ -129,9 +130,13 @@ function python(script, conf, rows, db) {
     r = join(dir, 'rows.csv');
   writeFileSync(c, JSON.stringify(conf));
   writeFileSync(r, csv(rows));
-  const run = spawnSync('python3', ['-I', join(process.cwd(), 'tools/import', script), c, r, db, '--apply'], {
-    encoding: 'utf8',
-  });
+  const run = spawnSync(
+    pythonCmd,
+    ['-I', '-X', 'utf8', join(process.cwd(), 'tools/import', script), c, r, db, '--apply'],
+    {
+      encoding: 'utf8',
+    },
+  );
   assert.equal(run.status, 0, run.stderr);
   return JSON.parse(run.stdout);
 }
@@ -179,6 +184,15 @@ function js(kind, conf, rows, path, { role = null } = {}) {
   return result;
 }
 // две одинаковые копии
+function scalar(path, sql) {
+  const db = new Database(path, { readonly: true });
+  try {
+    return db.prepare(sql).pluck().get();
+  } finally {
+    db.close();
+  }
+}
+
 function twins(name) {
   const a = baseDb(`${name}-py.db`);
   const b = join(dir, `${name}-js.db`);
@@ -365,14 +379,8 @@ test('расхождения пп. 14–18 правок: сервер строж
   const pc = { pipeline: 'Образец', deal_name: '{Н}', price: 'Б' };
   python('sheet_new_deals.py', { ...pc, actor: ACTOR }, price, py);
   js('new_deals', pc, price, jsPath);
-  assert.equal(
-    new Database(py, { readonly: true }).prepare("SELECT price FROM deals WHERE name='Бюджет'").pluck().get(),
-    150050,
-  );
-  assert.equal(
-    new Database(jsPath, { readonly: true }).prepare("SELECT price FROM deals WHERE name='Бюджет'").pluck().get(),
-    1501,
-  );
+  assert.equal(scalar(py, "SELECT price FROM deals WHERE name='Бюджет'"), 150050);
+  assert.equal(scalar(jsPath, "SELECT price FROM deals WHERE name='Бюджет'"), 1501);
   // 16 дата «30.02.2026»: Python пишет значение как есть мимо правил поля, сервер отвечает проблемой строки с названием поля
   const bday = [{ Н: 'Дата', Т: '@x', ДР: '30.02.2026' }];
   const dc = { pipeline: 'Образец', deal_name: '{Н}', contact: { name: 'Н', 'field:день рождения': 'ДР' } };
@@ -390,19 +398,10 @@ test('расхождения пп. 14–18 правок: сервер строж
   // 18 create_name «-»: Python создаёт контакт с именем «-», сервер контакт не создаёт
   const dash = [{ Н: 'Имя', Д: String(ids[3]) }];
   const cc = { find: { deal_id: 'Д', pipelines: ['Образец'] }, skip_closed: false, contact: { create_name: 'Н' } };
-  const pyBefore = new Database(py, { readonly: true })
-    .prepare("SELECT COUNT(*) FROM contacts WHERE name='-'")
-    .pluck()
-    .get();
+  const pyBefore = scalar(py, "SELECT COUNT(*) FROM contacts WHERE name='-'");
   python('sheet_update_deals.py', { ...cc, actor: ACTOR }, [{ Н: '-', Д: dash[0].Д }], py);
   const dashRun = js('update_deals', cc, [{ Н: '-', Д: dash[0].Д }], jsPath);
-  assert.equal(
-    new Database(py, { readonly: true }).prepare("SELECT COUNT(*) FROM contacts WHERE name='-'").pluck().get(),
-    pyBefore + 1,
-  );
-  assert.equal(
-    new Database(jsPath, { readonly: true }).prepare("SELECT COUNT(*) FROM contacts WHERE name='-'").pluck().get(),
-    0,
-  );
+  assert.equal(scalar(py, "SELECT COUNT(*) FROM contacts WHERE name='-'"), pyBefore + 1);
+  assert.equal(scalar(jsPath, "SELECT COUNT(*) FROM contacts WHERE name='-'"), 0);
   assert.ok(dashRun.warnings.some(w => /имя пустое/.test(w)));
 });

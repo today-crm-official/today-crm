@@ -4,7 +4,7 @@
 //     лишние номера в «Рабочий» (у воронки 2 лишних нет, но колонки сравнивать незачем);
 //   - id и служебные времена; options_json сравнивается разобранным (Python пишет «["a", "b"]», JS — «["a","b"]»);
 //   - attachments: имена и размеры (имя на диске случайное).
-// Нет python3 — тест пропускается.
+// Нет Python 3 — тест пропускается.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -28,8 +28,9 @@ const exportPipeline = (client, id, dir, opts = {}) =>
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const FIX = path.join(ROOT, 'tests', 'fixtures', 'amo');
 const tmp = prefix => fs.mkdtempSync(path.join(os.tmpdir(), `today-crm-${prefix}-`));
-const python = spawnSync('python3', ['--version']);
-const havePython = !python.error && python.status === 0;
+const pythonCmd = process.platform === 'win32' ? 'python' : 'python3';
+const python = spawnSync(pythonCmd, ['--version']);
+const opts = { skip: python.status === 0 ? false : 'нет ' + pythonCmd };
 
 const USERS = [
   { src_id: 1, name: 'Анна Смирнова', email: 'anna@example.test' },
@@ -85,7 +86,7 @@ function snapshot(db) {
   return out;
 }
 
-test('воронка без дублей: JS даёт те же строки, что amo_load.py', { skip: !havePython && 'нет python3' }, async () => {
+test('воронка без дублей: JS даёт те же строки, что amo_load.py', opts, async () => {
   const client = createAmoClient({
     baseUrl: FAKE_BASE,
     token: FAKE_TOKEN,
@@ -129,9 +130,11 @@ test('воронка без дублей: JS даёт те же строки, ч
   fs.writeFileSync(usersFile, JSON.stringify(USERS.map(u => ({ ...u, role: 'x', password: 'x' }))));
   const uploadsA = path.join(dirA, 'uploads');
   const py = spawnSync(
-    'python3',
+    pythonCmd,
     [
       '-I',
+      '-X',
+      'utf8',
       path.join(ROOT, 'tools', 'import', 'amo_load.py'),
       exportDir,
       path.join(dirA, 'crm.db'),
@@ -150,7 +153,9 @@ test('воронка без дублей: JS даёт те же строки, ч
   const owner = B.db.prepare("SELECT id FROM users WHERE email='owner@example.test'").pluck().get();
   registerImportFunctions(B.db, { actor: null, quiet: true });
   createMigrationTables(B.db);
-  const settings = { users: Object.fromEntries(USERS.map(u => [u.src_id, { mode: 'user', userId: B.ids[u.src_id] }])) };
+  const settings = {
+    users: Object.fromEntries(USERS.map(u => [u.src_id, { mode: 'user', userId: B.ids[u.src_id] }])),
+  };
   const uploadDir = path.join(dirB, 'uploads');
   B.db.transaction(() =>
     loadPipeline(B.db, {
