@@ -484,7 +484,7 @@ test('мостик: направление письма — по папке; Fro
     MAILBOX: 'sales@demo-firma.ru',
     PORT: '0',
     HOST: '127.0.0.1',
-    POLL_SEC: '5',
+    POLL_SEC: '1',
     STATE_FILE: join(dir, 'state.json'),
     IMAP_HOST: '127.0.0.1',
     IMAP_PORT: String(imapPort),
@@ -494,7 +494,9 @@ test('мостик: направление письма — по папке; Fro
     IMAP_SENT_FOLDER: 'Sent',
   });
   t.after(() => bridge.child.kill());
-  await until(() => lastUid(dir, 'Sent') === 0, 'первый заход');
+  // Состояние Sent записывается ещё до поиска писем. Дождёмся конца всего опроса.
+  await until(() => imap.log.includes('LOGOUT'), 'первый заход');
+  assert.equal(lastUid(dir, 'Sent'), 0);
   assert.equal(lastUid(dir, 'INBOX'), 1);
   // поддельный From: письмо во «Входящих» от имени ящика, рассылка
   const forged = crlf(`From: Отдел продаж <sales@demo-firma.ru>
@@ -519,7 +521,9 @@ In-Reply-To: <in1@client.ru>
 Ответ из почты
 `),
   });
-  await until(() => lastUid(dir, 'INBOX') === 2 && lastUid(dir, 'Sent') === 1, 'обе папки', 10_000);
+  await until(() => imap.log.filter(cmd => cmd === 'LOGOUT').length >= 2, 'обе папки', 10_000);
+  assert.equal(lastUid(dir, 'INBOX'), 2);
+  assert.equal(lastUid(dir, 'Sent'), 1);
   const posts = crm.calls.filter(call => call.url === '/api/v1/messages').map(call => call.body);
   const fake = posts.find(body => body.message_id === 'forged@evil.ru');
   assert.equal(fake.direction, 'incoming');

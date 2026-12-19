@@ -150,6 +150,8 @@ test('tab=xyz — 400 «Проверьте вкладку отчёта»', async
 test('уведомления и причины отказа — по праву, без признака администратора', async () => {
   // корзина: запись, которая удалится навсегда в ближайшие дни
   const ago = days => new Date(Date.now() - days * 86400000).toISOString();
+  // Правило уже действует, срок не зависит от совпадения часов Node.js и SQLite.
+  db.prepare("INSERT OR REPLACE INTO app_settings (key,value) VALUES ('trash_policy_since',?)").run(ago(30));
   db.prepare('INSERT INTO deals (name,stage_id,deleted_at) VALUES (?,?,?)').run('В корзине', pipe.active, ago(95));
   const keeper = await staff(
     await newRole({ name: 'Обслуживание', deal_scope: 'all', rights: ['settings.maintenance'] }),

@@ -312,9 +312,14 @@ test('правка только в черновике, удаление вход
 
 test('2 000 уникальных получателей, первые 20, страницы и планы индексов', async () => {
   const link = await make('large');
-  db.transaction(() => {
-    for (let i = 0; i < 2003; i++) chat(link);
-  })();
+  // Дать клиенту и серверу обработать таймеры keep-alive во время подготовки данных.
+  const batch = db.transaction(n => {
+    for (let i = 0; i < n; i++) chat(link);
+  });
+  for (let left = 2003; left > 0; left -= 100) {
+    batch(Math.min(left, 100));
+    await new Promise(resolve => setImmediate(resolve));
+  }
   const last = chat(link);
   chat(link, { peer: last.peer });
   const { mailing, count, items } = await create(link);
