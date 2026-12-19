@@ -3,8 +3,6 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mcpRequest, mcpTool, startServer } from './access-helpers.mjs';
 
-process.env.IMPORT_WAIT_APPLY_MS = '300';
-process.env.IMPORT_WAIT_COMPUTE_MS = '300';
 const t = await startServer('mcp-import-tools');
 const { db, base, call, login, newRole, newUser, newPipeline } = t;
 const { accessFor } = await import('../server/access/policy.js');
@@ -106,6 +104,7 @@ test('import_apply на долгом применении: «applying», вто�
     const a = await agent(IMPORT);
     const r = await a.tool('import_preview', { kind: 'new_deals', settings: SETTINGS, rows: rows(4, 'Д'), done: true });
     assert.equal(r.json.status, 'ready');
+    process.env.IMPORT_WAIT_APPLY_MS = '300';
     process.env.IMPORT_TEST_SLEEP_MS = '900'; // замедляется только применение
     const slow = await a.tool('import_apply', { plan_id: r.json.plan_id });
     assert.equal(slow.isError, false, slow.text);
@@ -122,11 +121,13 @@ test('import_apply на долгом применении: «applying», вто�
     assert.equal(last.json.status, 'applied');
     assert.equal(db.prepare("SELECT COUNT(*) FROM deals WHERE name LIKE 'Д%'").pluck().get(), 4);
   } finally {
+    delete process.env.IMPORT_WAIT_APPLY_MS;
     delete process.env.IMPORT_TEST_SLEEP_MS;
   }
 });
 
 test('второй расчёт того же сотрудника, пока идёт первый: 409 с понятным текстом (правка 2.4)', async () => {
+  process.env.IMPORT_WAIT_COMPUTE_MS = '300';
   process.env.IMPORT_TEST_SLEEP_MS = '900';
   try {
     const a = await agent(IMPORT);
@@ -153,6 +154,7 @@ test('второй расчёт того же сотрудника, пока и�
     }
     assert.equal(again.json.status, 'ready');
     delete process.env.IMPORT_TEST_SLEEP_MS;
+    delete process.env.IMPORT_WAIT_COMPUTE_MS;
     const third = await a.tool('import_preview', {
       kind: 'new_deals',
       settings: SETTINGS,
@@ -161,6 +163,7 @@ test('второй расчёт того же сотрудника, пока и�
     });
     assert.equal(third.json.status, 'ready');
   } finally {
+    delete process.env.IMPORT_WAIT_COMPUTE_MS;
     delete process.env.IMPORT_TEST_SLEEP_MS;
   }
 });

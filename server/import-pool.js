@@ -180,7 +180,8 @@ export function createImportPool({
     // ожидающие записи успевают пройти до следующего расчёта: между задачами пауза с открытыми воротами
     if (error) entry.reject(error);
     else entry.resolve(result);
-    setTimeout(next, queue.length ? pauseMs : 0).unref?.();
+    // Пока есть принятые задачи, процесс должен дождаться следующего запуска.
+    if (queue.length) setTimeout(next, pauseMs);
   }
 
   return {

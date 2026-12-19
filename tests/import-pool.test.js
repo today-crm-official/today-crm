@@ -220,13 +220,13 @@ test('план не пишет в базу ни строки и не держи�
 });
 
 test('предел времени: расчёт останавливается, откат, план failed с понятным текстом (правка 2)', async () => {
-  const p = pool({ planLimitMs: 250, applyLimitMs: 300 });
+  const p = pool({ planLimitMs: 2000, applyLimitMs: 2000 });
   const planJob = makePlan(20, { prefix: 'Лим' });
-  await assert.rejects(p.run({ ...planJob, test: { sleepMs: 2500 } }), /слишком много времени/);
+  await assert.rejects(p.run({ ...planJob, test: { sleepMs: 5000 } }), /слишком много времени/);
   assert.equal(status(planJob.planId), 'failed');
   const applyJob = makePlan(20, { prefix: 'Лим2' });
   const before = deals();
-  await assert.rejects(p.run({ ...applyJob, apply: true, test: { sleepMs: 2500 } }), /ничего не записано/);
+  await assert.rejects(p.run({ ...applyJob, apply: true, test: { sleepMs: 5000 } }), /ничего не записано/);
   assert.equal(status(applyJob.planId), 'failed');
   assert.equal(deals(), before, 'применение по сроку откатилось');
   assert.equal(isWriting(), false);
