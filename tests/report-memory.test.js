@@ -2,6 +2,7 @@
 // (server/heavy-pool.js). На 20 000 сделок в 25 воронках прежний расчёт (объект на каждую запись истории, строки
 // дат, массивы событий у каждой сделки) не помещался в 64 МБ; компактный — помещается в 32. Сторож — предел 48 МБ.
 // Цифры отчёта проверяют tests/reports.test.js и tests/report-*.test.js.
+import { once } from 'node:events';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -11,6 +12,18 @@ import { join } from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { createDb } from '../server/db.js';
 import { createReportTables } from '../server/reports.js';
+
+// Получение сообщения не гарантирует, что поток уже освободил файл SQLite.
+async function waitForExit(worker) {
+  let result;
+  worker.once('message', message => {
+    result = message;
+  });
+  const [code] = await once(worker, 'exit');
+  assert.equal(code, 0);
+  assert.ok(result, 'поток отчёта прислал результат');
+  return result;
+}
 
 test('отчёт по всем воронкам на 20 000 сделок помещается в поток на 48 МБ', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'today-report-memory-'));
@@ -26,17 +39,15 @@ test('отчёт по всем воронкам на 20 000 сделок пом�
     // «Сравнение» раньше не помещалось в те же 48 МБ даже без переписки.
     const ids = db.prepare("SELECT id FROM pipelines WHERE name LIKE 'Демо%'").pluck().all();
     db.close();
-    const compared = await new Promise((resolve, reject) => {
-      const worker = new Worker(new URL('../server/heavy-worker.js', import.meta.url), {
+    const compared = await waitForExit(
+      new Worker(new URL('../server/heavy-worker.js', import.meta.url), {
         workerData: {
           path,
           job: { kind: 'compare', args: { pipelineIds: ids, from: '2000-01-01', to: '2026-12-15' } },
         },
         resourceLimits: { maxOldGenerationSizeMb: 48, maxYoungGenerationSizeMb: 16 },
-      });
-      worker.once('message', resolve);
-      worker.once('error', reject);
-    });
+      }),
+    );
     assert.equal(compared.error, undefined);
     assert.equal(compared.result.managers.length, 10);
     const script = join(dir, 'report-worker.mjs');
@@ -48,20 +59,19 @@ const { computeReport } = await import(workerData.module);
 const db = new Database(workerData.path, { readonly: true });
 const pipelineIds = db.prepare("SELECT id FROM pipelines WHERE name LIKE 'Демо%'").pluck().all();
 const report = computeReport(db, { pipelineIds, from: '2000-01-01', to: '2026-12-01' });
+db.close();
 parentPort.postMessage({ bytes: new TextEncoder().encode(JSON.stringify(report)).length, deals: report.funnel.length });`,
     );
-    const result = await new Promise((resolve, reject) => {
-      const worker = new Worker(script, {
+    const result = await waitForExit(
+      new Worker(script, {
         workerData: {
           path,
           module: new URL('../server/reports.js', import.meta.url).href,
           sqlite: import.meta.resolve('better-sqlite3'),
         },
         resourceLimits: { maxOldGenerationSizeMb: 48, maxYoungGenerationSizeMb: 16 },
-      });
-      worker.once('message', resolve);
-      worker.once('error', reject);
-    });
+      }),
+    );
     assert.ok(result.bytes > 100000, 'отчёт должен быть непустым');
     assert.ok(result.deals > 25, 'в воронке отчёта — этапы всех 25 воронок');
   } finally {

@@ -27,7 +27,7 @@ import { FAKE_BASE, FAKE_TOKEN, fakeAmoFetch, fakeLookup, roomyStatfs } from './
 process.env.NODE_ENV = 'test';
 const FIX = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'amo');
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'today-crm-mig-runner-'));
-after(() => fs.rmSync(root, { recursive: true, force: true }));
+const databases = [];
 
 const SETTINGS = {
   pipelines: [
@@ -51,6 +51,7 @@ async function until(check, what, ms = 10_000) {
 function fresh() {
   const dataDir = fs.mkdtempSync(path.join(root, 'data-'));
   const db = createDb(path.join(dataDir, 'crm.db'));
+  databases.push(db);
   createMigrationTables(db);
   const ownerId = Number(
     db
@@ -124,7 +125,12 @@ function runner(env, extra = {}) {
   runners.push(r);
   return r;
 }
-after(() => runners.forEach(r => r.stop()));
+after(async () => {
+  for (const r of runners) r.stop();
+  await Promise.all(runners.map(r => r.idle()));
+  for (const db of databases) if (db.open) db.close();
+  fs.rmSync(root, { recursive: true, force: true });
+});
 
 const json = (env, id, field) => JSON.parse(getJob(env.db, id)[field]);
 const count = (db, table) => db.prepare(`SELECT COUNT(*) FROM ${table}`).pluck().get();
@@ -662,7 +668,7 @@ test('замок писателя отпускается, даже если сл
 
 test('план не уложился — текст про план, а не про перенос воронки', async () => {
   const env = fresh();
-  const r = runner(env, { pipelineLimitMs: 300, hooks: { worker: { planSleepMs: 2000 } } });
+  const r = runner(env, { pipelineLimitMs: 3000, hooks: { worker: { planSleepMs: 6000 } } });
   const id = newJob(env);
   await r.startExport(id);
   const job = getJob(env.db, id);
