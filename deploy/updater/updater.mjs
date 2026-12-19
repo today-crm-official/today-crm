@@ -27,7 +27,7 @@
 import { execFile } from 'node:child_process';
 import { existsSync, statSync } from 'node:fs';
 import { readFile, rename, rm, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const VERSION = /^\d{1,4}\.\d{1,4}\.\d{1,4}$/;
@@ -57,7 +57,7 @@ export function settingsProblem(cfg) {
     // имя remote или https-адрес; ничего, что git принял бы за ключ (--upload-pack=…) или локальный путь
     if (!/^(?:[A-Za-z0-9][\w.-]*|https:\/\/[\w.-]+(?::\d+)?\/[\w./~-]+)$/.test(cfg.remote))
       return 'GIT_REMOTE — имя remote клона (origin) или адрес https://…';
-    if (!cfg.project.startsWith('/')) return 'PROJECT_DIR должен быть полным путём к клону';
+    if (!isAbsolute(cfg.project)) return 'PROJECT_DIR должен быть полным путём к клону';
     return '';
   }
   if ((cfg.mode ?? 'image') !== 'image') return 'UPDATE_MODE — image или git';

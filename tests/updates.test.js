@@ -122,10 +122,14 @@ test('обновлятор: настройки подписи проверяют
 });
 
 // обновлятор с поддельным Docker: какие команды и в каком порядке, откат при неудаче
+const projectEnv = join('/project', '.env');
+
 function fakeDocker({ healthyAfterSwitch = true, cosignOk = true, telegram = false } = {}) {
   const calls = [];
   let switched = 0;
-  const files = { '/project/.env': 'TODAY_CRM_VERSION=0.3.0\nTODAY_CRM_IMAGE=ghcr.io/today/today-crm:0.3.0\n' };
+  const files = {
+    [projectEnv]: 'TODAY_CRM_VERSION=0.3.0\nTODAY_CRM_IMAGE=ghcr.io/today/today-crm:0.3.0\n',
+  };
   const digest = `ghcr.io/today/today-crm@sha256:${'a'.repeat(64)}`;
   const run = async (cmd, args, options) => {
     calls.push([cmd, ...args].join(' '));
@@ -138,13 +142,13 @@ function fakeDocker({ healthyAfterSwitch = true, cosignOk = true, telegram = fal
     if (args[0] === 'image')
       return { code: 0, stdout: JSON.stringify(['other/repo@sha256:' + 'b'.repeat(64), digest]) };
     if (args[0] === 'inspect') {
-      const ok = files['/project/.env'].includes('0.3.0') ? true : healthyAfterSwitch;
+      const ok = files[projectEnv].includes('0.3.0') ? true : healthyAfterSwitch;
       return { code: 0, stdout: ok ? 'healthy\n' : 'unhealthy\n' };
     }
     if (args.includes('ps')) return { code: 0, stdout: 'abc\n' };
     // compose config: образ CRM — из текущего .env (как подставляет compose); коннектор — на том же образе
     if (args.includes('config') && telegram) {
-      const image = /TODAY_CRM_IMAGE=(.*)/.exec(files['/project/.env'])[1];
+      const image = /TODAY_CRM_IMAGE=(.*)/.exec(files[projectEnv])[1];
       const services = { 'today-crm': { image }, telegram: { image }, updater: { image: 'today-crm-updater:x' } };
       return { code: 0, stdout: JSON.stringify({ services }) };
     }
@@ -179,8 +183,8 @@ test('обновлятор: копия, образ, подпись, переза
     ['backup', 'download', 'verify', 'switch', 'check'],
   );
   // в .env и в проверку подписи — ровно скачанный digest
-  assert.equal(docker.files['/project/.env'], `TODAY_CRM_VERSION=0.4.0\nTODAY_CRM_IMAGE=${docker.digest}\n`);
-  assert.match(docker.files['/project/.env.before-update'], /TODAY_CRM_VERSION=0\.3\.0/);
+  assert.equal(docker.files[projectEnv], `TODAY_CRM_VERSION=0.4.0\nTODAY_CRM_IMAGE=${docker.digest}\n`);
+  assert.match(docker.files[join('/project', '.env.before-update')], /TODAY_CRM_VERSION=0\.3\.0/);
   assert.ok(docker.calls.some(c => c.startsWith('cosign verify') && c.endsWith(docker.digest)));
   assert.ok(docker.calls.some(c => c.includes('--certificate-github-workflow-repository today/today-crm')));
   const order = docker.calls.map(c => c.split(' ').slice(0, 2).join(' '));
@@ -215,14 +219,14 @@ test('обновлятор: подпись не подтверждена — CRM
   assert.equal(result.state, 'failed');
   assert.match(result.message, /Подпись/);
   assert.equal(docker.switched(), 0);
-  assert.match(docker.files['/project/.env'], /TODAY_CRM_VERSION=0\.3\.0/);
+  assert.match(docker.files[projectEnv], /TODAY_CRM_VERSION=0\.3\.0/);
 });
 
 test('обновлятор: новая версия не поднялась — откат версии и базы из копии', async () => {
   const docker = fakeDocker({ healthyAfterSwitch: false });
   const result = await runUpdate(request, { cfg, ...docker, sleep: noSleep, report: () => {} });
   assert.equal(result.state, 'rolled-back');
-  assert.match(docker.files['/project/.env'], /TODAY_CRM_IMAGE=ghcr\.io\/today\/today-crm:0\.3\.0/);
+  assert.match(docker.files[projectEnv], /TODAY_CRM_IMAGE=ghcr\.io\/today\/today-crm:0\.3\.0/);
   assert.ok(docker.calls.some(c => c.includes('backup.mjs replace /app/backups/opencrm-1')));
 });
 
