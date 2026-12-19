@@ -1,10 +1,11 @@
 // Выгрузка сделок CSV на большой базе (скорость): строка файла берёт только свои 11 полей, без
 // счётчиков задач, своих полей и переписки полной карточки (dealSelect) — 284 с на 200 000 сделок. Файл тот же, что
 // у прежнего запроса (oldCsv ниже): у администратора и у менеджера «только свои» с «только своими» контактами.
+import { closeTestServer } from './close-test-server.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -73,7 +74,6 @@ test('выгрузка сделок CSV: тот же файл, что у пре�
     }
     assert.ok(compared > 1000, 'выгрузка должна содержать сделки');
   } finally {
-    server.close();
-    rmSync(dir, { recursive: true, force: true });
+    await closeTestServer(server, db, dir);
   }
 });

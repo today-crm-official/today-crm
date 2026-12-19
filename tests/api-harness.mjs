@@ -1,8 +1,9 @@
 /* global process, fetch, Buffer */
 // Общая обвязка тестов API: один сервер на временной базе на файл, у каждого участника свой набор кук.
 // Тесты файла создают собственные записи с уникальными именами и не зависят от порядка запуска.
+import { closeTestServer } from './close-test-server.mjs';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after } from 'node:test';
@@ -42,13 +43,7 @@ export async function openServer(prefix, env = {}) {
     const opened = crm.app.listen(0, '127.0.0.1', () => ready(opened));
   });
   let closing;
-  const close = () =>
-    (closing ??= (async () => {
-      listener.closeAllConnections();
-      await new Promise(done => listener.close(done));
-      if (crm.db.open) crm.db.close();
-      rmSync(dir, { recursive: true, force: true });
-    })());
+  const close = () => (closing ??= closeTestServer(listener, crm.db, dir));
   after(close);
   return { ...crm, dir, server: listener, base: `http://127.0.0.1:${listener.address().port}/api`, close };
 }
@@ -116,16 +111,7 @@ export async function startApi(prefix) {
   });
   const port = server.address().port;
   const base = `http://127.0.0.1:${port}/api`;
-  after(async () => {
-    server.closeAllConnections();
-    await new Promise(done => server.close(done));
-    try {
-      db.close();
-    } catch {
-      // база уже закрыта самим тестом
-    }
-    rmSync(dir, { recursive: true, force: true });
-  });
+  after(() => closeTestServer(server, db, dir));
 
   // клиент со своим набором кук: статус ответа проверяется в каждом вызове
   const newClient = () => {

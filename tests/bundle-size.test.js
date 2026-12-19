@@ -4,6 +4,7 @@
 // файл и всё, что он грузит сразу), не больше бюджета; словари — отдельными файлами; главный файл и его стили
 // предзагружаются из index.html (vite.config.js, preloadMain). Бюджет вырос — вынесите редкое в отдельный файл
 // экрана (src/screens.jsx) или в import() по требованию; поднимать бюджет — только с замером. docs/dev/performance.md.
+import { root } from './repo-paths.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -12,7 +13,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 
-const root = new URL('..', import.meta.url).pathname;
 export const STARTUP_GZIP_KB = 185;
 
 // классы, которые главный JS упоминает, но рисует только экран со своими стилями

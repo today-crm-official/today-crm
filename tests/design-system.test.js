@@ -2,12 +2,12 @@
 // начертания, скругления, отступы и межстрочный интервал в стилях берутся только из src/tokens.css через var(--…).
 // Нужно новое значение — сначала токен в tokens.css (с согласия владельца), потом ссылка на него.
 // Вне сторожа: ширины и высоты блоков, толщина рамок и обводок, длительности анимаций — у них токенов нет.
+import { root, repoPath } from './repo-paths.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { join } from 'node:path';
 
-const root = new URL('..', import.meta.url).pathname;
 const walk = dir =>
   readdirSync(dir).flatMap(name => {
     const path = join(dir, name);
@@ -59,7 +59,7 @@ test('стили берут цвета, шрифты, скругления и о
       if (!match) return;
       const [, prop, value] = match;
       const rule = RULES.find(([re]) => re.test(prop));
-      const name = relative(root, file);
+      const name = repoPath(file);
       if (ALLOWED.some(([f, decl]) => f === name && decl === `${prop}: ${value}`)) return;
       if (rule && !rule[1](value.replace(/\s*!important$/, ''))) bad.push(`${name}:${index + 1}  ${prop}: ${value}`);
     });
@@ -82,7 +82,7 @@ const walkCode = dir =>
 test('компоненты берут цвета только из токенов', () => {
   const bad = [];
   for (const file of walkCode(join(root, 'src'))) {
-    const name = relative(root, file);
+    const name = repoPath(file);
     if (COLOR_DATA.some(([f]) => f === name)) continue;
     // словари переводов — текст, «#ADD TAGS» не цвет
     if (name.startsWith('src/i18n/')) continue;

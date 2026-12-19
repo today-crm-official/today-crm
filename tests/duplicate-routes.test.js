@@ -5,6 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { repoPath } from './repo-paths.mjs';
 import { join } from 'node:path';
 import { startServer } from './access-helpers.mjs';
 import { legacyDuplicates } from './dup-legacy.mjs';
@@ -31,7 +32,7 @@ test('новый путь записи контактов и компаний н
   const found = serverFiles('server').filter(path =>
     /INSERT INTO (contacts|companies)\b/.test(readFileSync(path, 'utf8')),
   );
-  const unknown = found.filter(path => !WRITERS[path] && !path.endsWith('duplicate-guard.js'));
+  const unknown = found.filter(path => !WRITERS[repoPath(path)] && !path.endsWith('duplicate-guard.js'));
   assert.deepEqual(unknown, [], 'новый путь: проверка дублей и строка в WRITERS');
 });
 

@@ -30,6 +30,8 @@ let worker = null,
   current = null,
   restarts = 0;
 const queue = [];
+// Перед удалением временной базы нужно закрыть и подключение потока поиска.
+export const stopSearchThread = () => worker?.terminate();
 export const searchThreadStats = () => ({ waiting: queue.length, running: !!current, restarts, alive: !!worker });
 // замеры нагрузки (LOAD_METRICS): поток поиска отдаёт память кэшей SQLite своего подключения
 export const shrinkSearchThread = () => (worker ? runSearchThread({ shrink: true }) : Promise.resolve(null));

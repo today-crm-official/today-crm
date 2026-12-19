@@ -31,9 +31,10 @@
 // каждого ответа JSON (проходы 1 и 7), без ложных совпадений с мелкими номерами этапов, счётчиками и номерами других
 // таблиц.
 // Утечку чинят в маршруте через политику (server/access/policy.js) или present.js, а не в этом тесте.
+import { closeTestServer } from './close-test-server.mjs';
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -688,10 +689,7 @@ before(async () => {
   F.guestSet = await buildGuestFixture();
   foreignIds = foreignIdsNow();
 });
-after(() => {
-  server?.close();
-  rmSync(dir, { recursive: true, force: true });
-});
+after(() => closeTestServer(server, db, dir));
 
 // --- обход ---
 const today = new Date().toISOString().slice(0, 10);

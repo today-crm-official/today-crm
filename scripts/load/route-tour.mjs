@@ -2,9 +2,10 @@
 // (app.get в server/), поэтому новый маршрут попадает в обход сам. Нужен сторожу планов запросов
 // (tests/query-plans.test.js) и замеру времени маршрутов на большой базе (scripts/load/route-times.mjs).
 import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 
-const root = new URL('../..', import.meta.url).pathname;
+const root = fileURLToPath(new URL('../..', import.meta.url));
 
 // чем подставить параметр маршрута; null — маршрут вне обхода (причина рядом). Новый маршрут с другим параметром —
 // строка здесь, иначе сторож падает

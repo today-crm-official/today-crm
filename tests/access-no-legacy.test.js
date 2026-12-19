@@ -2,13 +2,13 @@
 // удалены — все места решают видимость через политику (server/access/policy.js: dealScopeSql, entityIdsSql, seeRecord…).
 // Прежние поля прав (users.role, *_access, permissions_json) сервер не читает и не пишет,
 // кроме переноса ещё не перенесённых сотрудников при запуске (server/access/migrate.js)
+import { root, repoPath } from './repo-paths.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { startServer } from './access-helpers.mjs';
 
-const root = new URL('..', import.meta.url).pathname;
 const walk = dir =>
   readdirSync(dir).flatMap(name => {
     const path = join(dir, name);
@@ -20,7 +20,7 @@ test('старые помощники видимости удалены', () => 
   const found = [];
   for (const file of walk(join(root, 'server'))) {
     const text = readFileSync(file, 'utf8');
-    for (const word of banned) if (text.includes(word)) found.push(`${file.slice(root.length)}: ${word}`);
+    for (const word of banned) if (text.includes(word)) found.push(`${repoPath(file)}: ${word}`);
   }
   assert.deepEqual(found, []);
 });
@@ -41,7 +41,7 @@ test('сервер не читает и не пишет прежние поля 
   ];
   const found = [];
   for (const file of walk(join(root, 'server'))) {
-    const name = file.slice(root.length);
+    const name = repoPath(file);
     if (name === 'server/access/migrate.js') continue;
     const text = readFileSync(file, 'utf8');
     for (const [word, re] of banned) if (re.test(text)) found.push(`${name}: ${word}`);

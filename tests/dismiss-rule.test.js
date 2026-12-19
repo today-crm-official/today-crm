@@ -1,6 +1,7 @@
 // today CRM: общее правило всплывающих окон — щелчок мимо и Esc закрывают окно.
 // Свой обработчик «щелчка мимо» в компоненте не пишем: только useDismiss из src/use-dismiss.js.
 // Сторож: прямой document/window.addEventListener('mousedown' | 'pointerdown') разрешён только в файлах ниже.
+import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
@@ -17,7 +18,7 @@ const ALLOWED = {
 };
 
 test('щелчок мимо окна — только через useDismiss', () => {
-  const dir = new URL('../src/', import.meta.url).pathname;
+  const dir = fileURLToPath(new URL('../src/', import.meta.url));
   const bad = readdirSync(dir)
     .filter(name => /\.(js|jsx)$/.test(name) && !ALLOWED[name])
     .filter(name => /addEventListener\(\s*['"](mousedown|pointerdown)['"]/.test(readFileSync(join(dir, name), 'utf8')));

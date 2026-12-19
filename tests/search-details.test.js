@@ -2,10 +2,11 @@
 // строках указателя (contact_details, company_details) и ищутся только с правом see.contact_details; текст примечаний —
 // только с see.notes. Администратор находит то же, что до разделения указателя (правило 6 CLAUDE.md форка): выдача
 // /api/search на большой базе сравнивается с выдачей по строкам прежнего вида (копия построения версии 6).
+import { closeTestServer } from './close-test-server.mjs';
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -133,10 +134,7 @@ before(async () => {
     noNotes: await person(RIGHTS.filter(code => code !== 'see.notes')),
   };
 });
-after(() => {
-  server?.close();
-  rmSync(dir, { recursive: true, force: true });
-});
+after(() => closeTestServer(server, db, dir));
 
 // что нашёл каждый поиск: номера сделок, контактов, задач
 const found = async (cookie, q) => {

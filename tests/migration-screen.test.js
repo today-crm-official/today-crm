@@ -1,6 +1,7 @@
 // «Переезд из ОМА»: экран в разметке. Исходник .jsx собирается esbuild во временную папку и рисуется
 // react-dom/server в строку: каждое состояние задания рисует свой шаг, токен не попадает в разметку после подключения,
 // раздел виден только владельцу, у экрана нет своих цветов и форм (только .btn, .field, Select и var(--…)).
+import { root } from './repo-paths.mjs';
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
@@ -9,7 +10,6 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
 
-const root = new URL('..', import.meta.url).pathname;
 let dir, S, View, React, render, sections;
 
 before(async () => {

@@ -1,8 +1,9 @@
 /* global process, fetch */
 // Общие помощники тестов прав: сервер на временной базе, вход, роли, сотрудники, отделы и воронки.
 // Роль и назначенные воронки сотрудника ставятся через API, как в интерфейсе (PATCH /api/users: role_id, pipeline_ids).
+import { closeTestServer } from './close-test-server.mjs';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after } from 'node:test';
@@ -19,10 +20,7 @@ export async function startServer(prefix = 'access-stage2') {
     const listener = app.listen(0, '127.0.0.1', () => done(listener));
   });
   const base = `http://127.0.0.1:${server.address().port}/api`;
-  after(() => {
-    server.close();
-    rmSync(dir, { recursive: true, force: true });
-  });
+  after(() => closeTestServer(server, db, dir));
 
   // headers — дополнительные заголовки (Authorization: Bearer … для входа по ключу)
   const call = async (cookie, method, path, body, headers = {}) => {

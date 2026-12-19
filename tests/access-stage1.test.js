@@ -2,9 +2,10 @@
 // Гостевая роль не назначается (гость — только приглашением, этап 4); «Входящие» и «Файлы» — по своим правам; перенос
 // сотрудников — один раз; старые столбцы прав больше не пишутся (этап 3); объединение чужих записей не выдаёт себя;
 // отключённый не становится ответственным. Всё — запросами к серверу.
+import { closeTestServer } from './close-test-server.mjs';
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -21,10 +22,7 @@ const { createDb } = await import('../server/db.js');
 const server = app.listen(0, '127.0.0.1');
 await new Promise(resolve => server.once('listening', resolve));
 const base = `http://127.0.0.1:${server.address().port}/api`;
-after(() => {
-  server.close();
-  rmSync(dir, { recursive: true, force: true });
-});
+after(() => closeTestServer(server, db, dir));
 
 const DENIED = { error: 'Нет прав на это действие' };
 // гость появляется только по приглашению; гость и сотрудник не переходят друг в друга

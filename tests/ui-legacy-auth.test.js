@@ -1,12 +1,12 @@
 // Интерфейс решает кнопки только по правам из /api/me (src/access.js). Проверки по имени роли
 // (auth.role === 'admin'), свойства isAdmin, прежние поля deal_access / task_access / contact_access / company_access и
 // permissions больше нигде в src/ не встречаются
+import { root } from './repo-paths.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
-const root = new URL('..', import.meta.url).pathname;
 const walk = dir =>
   readdirSync(dir).flatMap(name => {
     const path = join(dir, name);

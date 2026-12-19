@@ -2,6 +2,7 @@
 // (server/duplicates.js): иначе ключ, записанный загрузчиком, не найдёт ключ, записанный сервером, и дубль пройдёт.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { platform } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { companyKey, emailKeys, innKey, personKey, phoneKeys, siteKey } from '../server/duplicates.js';
 import { isInnField } from '../server/duplicate-guard.js';
@@ -56,10 +57,15 @@ const CASES = [
 ];
 
 test('ключи дублей в Python совпадают с сервером', () => {
-  const run = spawnSync('python3', ['-I', 'tools/import/dup_keys.py'], {
-    input: JSON.stringify(CASES),
-    encoding: 'utf8',
-  });
+  const run = spawnSync(
+    platform() === 'win32' ? 'python' : 'python3',
+    ['-I', '-X', 'utf8', 'tools/import/dup_keys.py'],
+    {
+      input: JSON.stringify(CASES),
+      encoding: 'utf8',
+    },
+  );
+  if (run.error) throw run.error;
   assert.equal(run.status, 0, run.stderr);
   const py = JSON.parse(run.stdout);
   CASES.forEach((raw, i) => {

@@ -51,8 +51,8 @@ test('индекс: знаки — пробелы, строка с пробел�
 
 test('слово запроса — с начала слова записи; цифры — подстрокой; почта, ник, транслит и опечатки работают', () => {
   const dir = mkdtempSync(join(tmpdir(), 'today-search-word-'));
+  const db = createDb(join(dir, 'crm.db'));
   try {
-    const db = createDb(join(dir, 'crm.db'));
     createSearchIndex(db);
     const co = (id, name, extra = {}) =>
       db
@@ -85,6 +85,7 @@ test('слово запроса — с начала слова записи; ц�
     assert.deepEqual(both(db, index, 'лабаратория'), [1], 'опечатка (второй проход)');
     assert.deepEqual(both(db, index, 'ян'), [], 'двухбуквенное слово ищется с начала слова');
   } finally {
+    db.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });

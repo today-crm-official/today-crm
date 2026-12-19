@@ -97,6 +97,7 @@ test('сжатие PNG: непрозрачный — в JPEG с превью, п
     assert.match(saveCompressSettings(db, { enabled: true, day: 9, hour: 2 }), /день/);
     assert.match(saveCompressSettings(db, { enabled: true, day: 1, hour: 4 }), /час/);
   } finally {
+    db.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });

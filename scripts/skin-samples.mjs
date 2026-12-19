@@ -2,6 +2,7 @@
 // в каталоге скинов на промо-сайте). Каждый архив — папка <скин>/ с skin.json и картинками; перед упаковкой скин
 // проходит ту же проверку, что загрузка на сервере (server/skin-bundle.js). Архивы собирает системный zip.
 // Запуск: node scripts/skin-samples.mjs <папка> [скин…]
+import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { cpSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -9,7 +10,7 @@ import { join, resolve } from 'node:path';
 import { readSkinBundle, skinFiles } from '../server/skin-bundle.js';
 
 export const OUR_SKINS = ['winxp', 'gta6', 'barbie', 'newyear'];
-const root = new URL('..', import.meta.url).pathname;
+const root = fileURLToPath(new URL('..', import.meta.url));
 
 // тело загрузки, как его шлёт браузер (src/skins/skin-upload.js, sendSkin): длина описи, опись, картинки подряд
 const buildSkinBundle = (skin, files) => {
@@ -47,7 +48,7 @@ function pack(id, outDir) {
   }
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === resolve(new URL(import.meta.url).pathname)) {
+if (process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url))) {
   const [out, ...ids] = process.argv.slice(2);
   if (!out) {
     console.error('Запуск: node scripts/skin-samples.mjs <папка> [скин…]');

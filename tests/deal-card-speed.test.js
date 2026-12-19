@@ -1,10 +1,11 @@
 // Карточка сделки на большой базе (скорость): ни один запрос карточки не перебирает всю таблицу сделок.
 // «Другие сделки» (той же компании или с общим контактом) — по индексам компании и связей контактов; список тот же,
 // что у прежнего запроса (oldRelated ниже), у администратора и у менеджера «только свои».
+import { closeTestServer } from './close-test-server.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -98,7 +99,6 @@ test('карточка сделки: без перебора сделок, «Д�
     assert.ok(checked > 100, 'у сделок должны быть другие сделки, иначе проверка пустая');
   } finally {
     db.prepare = prepare;
-    server.close();
-    rmSync(dir, { recursive: true, force: true });
+    await closeTestServer(server, db, dir);
   }
 });

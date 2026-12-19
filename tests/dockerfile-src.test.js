@@ -1,12 +1,12 @@
 // Сторож образа: сервер и скрипты импортируют модули из src/, а в рабочий образ src/ целиком не попадает.
 // Каждый такой модуль и всё, что он импортирует из src/, должны быть скопированы в Dockerfile отдельной строкой,
 // иначе контейнер не запустится.
+import { root } from './repo-paths.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
-const root = new URL('..', import.meta.url).pathname;
 const walk = dir =>
   readdirSync(dir).flatMap(name => {
     const path = join(dir, name);

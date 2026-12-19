@@ -1,7 +1,8 @@
+import { closeTestServer } from './close-test-server.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -19,7 +20,7 @@ test('нагрузка: виртуальные менеджеры входят, 
   process.env.UPLOAD_DIR = join(dir, 'uploads');
   process.env.NODE_ENV = 'test';
   process.env.LOAD_METRICS = '1';
-  const { app } = await import('../server/index.js');
+  const { app, db } = await import('../server/index.js');
   const { runLoad } = await import('../scripts/load/run.mjs');
   const server = app.listen(0, '127.0.0.1');
   await new Promise(resolve => server.once('listening', resolve));
@@ -43,7 +44,6 @@ test('нагрузка: виртуальные менеджеры входят, 
     assert.ok(result.server.routes['GET /api/deals/board'].n > 0);
     assert.equal(typeof result.server.rss_mb, 'number');
   } finally {
-    server.close();
-    rmSync(dir, { recursive: true, force: true });
+    await closeTestServer(server, db, dir);
   }
 });

@@ -1,9 +1,10 @@
 // «Где нашлось» и порядок выдачи поиска: совпавшие в названии контакты и компании идут первыми, под строкой
 // подсказки — поле и кусок текста, если совпало не название. Скрытое от роли поле «где нашлось» не показывает.
+import { closeTestServer } from './close-test-server.mjs';
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -118,10 +119,7 @@ before(async () => {
   });
   noDetails = await login('nodet@example.test');
 });
-after(() => {
-  server?.close();
-  rmSync(dir, { recursive: true, force: true });
-});
+after(() => closeTestServer(server, db, dir));
 const search = (cookie, q, extra = '') => call(cookie, 'GET', `/search?q=${encodeURIComponent(q)}&limit=50${extra}`);
 const startsTest = name => /(^|\s)тест/i.test(name);
 

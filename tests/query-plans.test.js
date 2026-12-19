@@ -5,6 +5,7 @@
 // и у менеджера «только свои» (и у руководителя отдела, «только назначенных воронок» и гостя), записывает каждый выполненный SQL с его параметрами и строит план. Запрос не должен
 // перебирать целиком большую таблицу — ту, что растёт вместе с работой (BIG). Нужен перебор — строка в ALLOWED
 // с причиной; лучше — индекс (server/db.js) и план с SEARCH. Подробно — docs/dev/performance.md.
+import { closeTestServer } from './close-test-server.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -187,8 +188,7 @@ test('сторож планов: обычные запросы не переби
     );
   } finally {
     for (const method of Object.keys(original)) proto[method] = original[method];
-    server.close();
-    rmSync(dir, { recursive: true, force: true });
+    await closeTestServer(server, db, dir);
   }
 });
 

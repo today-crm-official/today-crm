@@ -2,12 +2,12 @@
 // --radius-round — это 50%: на квадрате получается круг (точка, аватар, значок), на кнопке с текстом — овал,
 // которого нет в дизайн-системе. Поэтому блок с --radius-round обязан задавать и ширину, и высоту (круг).
 // Кнопки и подсказки собираются из готовых компонентов (.btn, .field) со скруглением --radius.
+import { root, repoPath } from './repo-paths.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { join } from 'node:path';
 
-const root = new URL('..', import.meta.url).pathname;
 const walk = dir =>
   readdirSync(dir).flatMap(name => {
     const path = join(dir, name);
@@ -29,7 +29,7 @@ test('скругление --radius-round — только у кругов: бл
       const sized =
         /(^|[;\s])(width|inline-size|min-width):/.test(body) && /(^|[;\s])(height|block-size|min-height):/.test(body);
       const square = /aspect-ratio:\s*1\b/.test(body);
-      const where = `${relative(root, file)}: ${selector.trim().split('\n').pop()}`;
+      const where = `${repoPath(file)}: ${selector.trim().split('\n').pop()}`;
       if (!sized && !square && !ALLOWED[where]) bad.push(where);
     }
   }

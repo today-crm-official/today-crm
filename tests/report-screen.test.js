@@ -2,6 +2,7 @@
 // первые строки брошенных, «Контроля» и сделок каждой причины отказа, общее число и счётчики фильтров «Контроля»;
 // остальное — страницами с сервера по номеру ответа. Любая страница с любым фильтром — ровно то, что экран раньше
 // вырезал сам из полного списка.
+import { closeTestServer } from './close-test-server.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -147,7 +148,6 @@ test('маршруты: /api/reports?parts=1 частями, страницы /a
     assert.equal((await get(`/report-rows?token=${parts.rows_token}&list=abandoned`, other)).status, 410);
     assert.equal((await get('/report-rows?token=нет&list=abandoned')).status, 410);
   } finally {
-    server.close();
-    rmSync(dir, { recursive: true, force: true });
+    await closeTestServer(server, db, dir);
   }
 });

@@ -14,9 +14,10 @@
 // Третий проход — через /api/mcp: роль «Пустая» плюс api.mcp, ключ MCP. tools/list — только
 // инструменты без прав; каждый из TOOLS вызывается по имени (скрытый тоже): инструмент с правом отказывает тем же
 // отказом маршрута, списки без прав — пустые, строки в таблицах не меняются.
+import { closeTestServer } from './close-test-server.mjs';
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -99,10 +100,7 @@ before(async () => {
   const stage = db.prepare('SELECT id FROM stages ORDER BY id LIMIT 1').get().id;
   db.prepare('INSERT INTO deals (id,name,stage_id) VALUES (1,?,?)').run('Сделка', stage);
 });
-after(() => {
-  server?.close();
-  rmSync(dir, { recursive: true, force: true });
-});
+after(() => closeTestServer(server, db, dir));
 
 test('без права каждый маршрут отвечает 403 до обработчика', async () => {
   // роль «Пустая»: ни одного права

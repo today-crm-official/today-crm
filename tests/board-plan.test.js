@@ -1,10 +1,11 @@
 // Доска на большой базе (скорость): колонки считаются по этапам воронки через индекс, без перебора всех
 // сделок базы; первые карточки колонки берутся из индекса порядка доски. Ответ тот же: per=3 — первые три карточки
 // колонки при per=200, числа и суммы не зависят от per.
+import { closeTestServer } from './close-test-server.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -93,7 +94,6 @@ test('доска: план запроса без перебора сделок �
       assert.doesNotMatch(items, /TEMP B-TREE/, `${email}: карточки сортируются во временном дереве: ${items}`);
     }
   } finally {
-    server.close();
-    rmSync(dir, { recursive: true, force: true });
+    await closeTestServer(server, db, dir);
   }
 });

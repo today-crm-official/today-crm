@@ -1,8 +1,9 @@
 // Роли через API, защита от повышения прав, отключение сотрудника. Всё — запросами к серверу:
 // каждое правило защиты от повышения прав — свой тест.
+import { closeTestServer } from './close-test-server.mjs';
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -16,10 +17,7 @@ const { newKeyToken, sha256, keyPrefix } = await import('../server/integrations/
 const server = app.listen(0, '127.0.0.1');
 await new Promise(resolve => server.once('listening', resolve));
 const base = `http://127.0.0.1:${server.address().port}/api`;
-after(() => {
-  server.close();
-  rmSync(dir, { recursive: true, force: true });
-});
+after(() => closeTestServer(server, db, dir));
 
 const DENIED = { error: 'Нет прав на это действие' };
 const call = async (cookie, method, path, body, headers = {}) => {

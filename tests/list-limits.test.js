@@ -1,12 +1,12 @@
 // Сторож пределов: список с сервера не обрезается молча.
 // В SQL каждый LIMIT идёт со страницей (OFFSET) или стоит в списке ниже с причиной; в интерфейсе нет .slice(0, N)
 // на 20 и больше строк. Новый предел — либо страницы и X-Total-Count (server/paging.js), либо строка здесь с причиной.
+import { root, repoPath } from './repo-paths.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { join } from 'node:path';
 
-const root = new URL('..', import.meta.url).pathname;
 const walk = dir =>
   readdirSync(dir).flatMap(name => {
     const path = join(dir, name);
@@ -137,7 +137,7 @@ test('сторож пределов: SQL-списки со страницами 
   const found = new Map();
   for (const file of walk(join(root, 'server'))) {
     const text = readFileSync(file, 'utf8'),
-      name = relative(root, file);
+      name = repoPath(file);
     for (const match of text.matchAll(/\bLIMIT\s+(\d+|@\w+|\?|\$\{\w+)/g)) {
       if (match[1] === '1') continue;
       if (/OFFSET/.test(text.slice(match.index, match.index + 40))) continue;
@@ -156,6 +156,6 @@ test('сторож пределов: интерфейс не режет спис
   const cut = [];
   for (const file of walk(join(root, 'src')))
     for (const match of readFileSync(file, 'utf8').matchAll(/\.slice\(0,\s*(\d+)\)/g))
-      if (Number(match[1]) >= 20) cut.push(`${relative(root, file)}: ${match[0]}`);
+      if (Number(match[1]) >= 20) cut.push(`${repoPath(file)}: ${match[0]}`);
   assert.deepEqual(cut, [], 'список обрезан в браузере: нужна подгрузка страницами (paged-list.js, ListMore.jsx)');
 });

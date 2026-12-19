@@ -5,9 +5,10 @@
 // (createDb), и ответы нового кода по HTTP: номера видимых сделок, задач, контактов и компаний в списках и 403 или нет
 // на создание, правку, удаление и выгрузку. Каждое расхождение обязано совпасть со строкой сухого прогона
 // (oldToRights(...).diffs) этого сотрудника — иначе это незамеченная потеря или расширение доступа.
+import { closeTestServer } from './close-test-server.mjs';
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
@@ -24,10 +25,7 @@ const { addLegacyColumns, oldToRights } = await import('../server/access/migrate
 const server = app.listen(0, '127.0.0.1');
 await new Promise(resolve => server.once('listening', resolve));
 const base = `http://127.0.0.1:${server.address().port}/api`;
-after(() => {
-  server.close();
-  rmSync(dir, { recursive: true, force: true });
-});
+after(() => closeTestServer(server, db, dir));
 
 // --- прежние правила (1273c7e) ---
 const admin = u => u.role === 'admin';

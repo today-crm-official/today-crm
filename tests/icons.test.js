@@ -1,9 +1,9 @@
+import { root, repoPath } from './repo-paths.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { join } from 'node:path';
 
-const root = new URL('..', import.meta.url).pathname;
 const walk = dir =>
   readdirSync(dir).flatMap(name => {
     const path = join(dir, name);
@@ -26,7 +26,7 @@ test('значки только свои: lucide-react нет, всё нужно
     missing = [],
     used = new Set();
   for (const file of files) {
-    const name = relative(root, file);
+    const name = repoPath(file);
     if (/from\s+['"]lucide-react['"]/.test(readFileSync(file, 'utf8'))) stock.push(name);
     for (const icon of imports(file)) {
       used.add(icon);
@@ -52,9 +52,9 @@ test('размер значка — только шкалой, толщина л
       const attrs = m[2];
       const size = /\ssize=(?:"([^"]*)"|\{([^}]*)\})/.exec(attrs);
       // каталог значков (/settings#icons) перебирает шкалу ICON_SIZES сам
-      const catalog = relative(root, file) === 'src/SettingsPage.jsx' && size?.[2] === 'size';
+      const catalog = repoPath(file) === 'src/SettingsPage.jsx' && size?.[2] === 'size';
       if (!catalog && (!size || !['xs', 'sm', 'md', 'lg', 'xl'].includes(size[1]) || /strokeWidth/.test(attrs)))
-        bad.push(`${relative(root, file)}: ${m[0].replace(/\s+/g, ' ').slice(0, 90)}`);
+        bad.push(`${repoPath(file)}: ${m[0].replace(/\s+/g, ' ').slice(0, 90)}`);
     }
   }
   assert.deepEqual(bad, [], 'size="xs|sm|md|lg|xl", без strokeWidth:\n' + bad.join('\n'));
