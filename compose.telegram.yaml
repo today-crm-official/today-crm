@@ -17,7 +17,7 @@ services:
 
   telegram:
     # строка та же, что у CRM в compose.yaml: по одинаковому образу обновлятор перезапускает их вместе
-    image: ${TODAY_CRM_IMAGE:-ghcr.io/today-crm-official/today-crm:0.5.0}
+    image: ${TODAY_CRM_IMAGE:-ghcr.io/today-crm-official/today-crm:0.5.1}
     command: ['node', 'connectors/telegram/serve.mjs']
     restart: unless-stopped
     depends_on: [today-crm]

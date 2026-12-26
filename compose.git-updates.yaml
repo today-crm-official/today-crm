@@ -11,7 +11,7 @@ services:
     build:
       context: deploy/image/release
       args:
-        RELEASE_IMAGE: ghcr.io/today-crm-official/today-crm:0.5.0
+        RELEASE_IMAGE: ghcr.io/today-crm-official/today-crm:0.5.1
     environment:
       TODAY_CRM_UPDATE_FEED: ${TODAY_CRM_UPDATE_FEED:-https://api.github.com/repos/today-crm-official/today-crm/releases/latest}
       TODAY_CRM_UPDATER_DIR: /app/updater
@@ -26,7 +26,7 @@ services:
     build:
       context: deploy/image/release
       args:
-        RELEASE_IMAGE: ghcr.io/today-crm-official/today-crm-updater:0.5.0
+        RELEASE_IMAGE: ghcr.io/today-crm-official/today-crm-updater:0.5.1
     read_only: true
     tmpfs:
       - /tmp:size=64m,mode=1777

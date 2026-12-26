@@ -280,7 +280,13 @@ async function download(must, repo, version) {
   if (!pinned || !/@sha256:[0-9a-f]{64}$/.test(pinned)) throw new StepError('У образа нет digest из реестра');
   return pinned;
 }
-const verify = (must, cfg, image) =>
+// COSIGN_REPOSITORY у самого cosign — хранилище подписей. Наша переменная с тем же именем уводила его в Docker Hub,
+// и проверка не проходила ни у одного выпуска: cosign запускаем без неё
+const cosignEnv = () => {
+  const { COSIGN_REPOSITORY: _, ...env } = process.env;
+  return env;
+};
+export const verify = (must, cfg, image) =>
   must(
     'cosign',
     [
@@ -296,6 +302,7 @@ const verify = (must, cfg, image) =>
       image,
     ],
     'Подпись образа не подтверждена',
+    { env: cosignEnv() },
   );
 
 export async function runUpdate(request, deps) {

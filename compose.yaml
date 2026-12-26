@@ -4,7 +4,7 @@
 # в package.json. Собрать из исходников самому — compose.build.yaml.
 services:
   today-crm:
-    image: ${TODAY_CRM_IMAGE:-ghcr.io/today-crm-official/today-crm:0.5.0}
+    image: ${TODAY_CRM_IMAGE:-ghcr.io/today-crm-official/today-crm:0.5.1}
     restart: unless-stopped
     ports:
       - '127.0.0.1:${TODAY_CRM_PORT:-3001}:3001'

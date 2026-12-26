@@ -524,6 +524,33 @@ describe('обновлятор в режиме git', () => {
     );
   });
 
+  // COSIGN_REPOSITORY у самого cosign значит «где лежат подписи»: с нашей переменной он искал бы их в Docker Hub
+  test('cosign не получает COSIGN_REPOSITORY обновлятора', async () => {
+    const { project } = setup();
+    const docker = fakeDockerGit();
+    const seen = [];
+    const before = process.env.COSIGN_REPOSITORY;
+    process.env.COSIGN_REPOSITORY = signed.COSIGN_REPOSITORY;
+    try {
+      const result = await runUpdate(request, {
+        cfg: gitCfg(project),
+        run: (cmd, args, options) => {
+          if (cmd === 'cosign') seen.push({ ...(options.env ?? process.env) });
+          return docker.run(cmd, args, options);
+        },
+        sleep: noSleep,
+        report: () => {},
+      });
+      assert.equal(result.state, 'done', result.message);
+    } finally {
+      if (before === undefined) delete process.env.COSIGN_REPOSITORY;
+      else process.env.COSIGN_REPOSITORY = before;
+    }
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0].COSIGN_REPOSITORY, undefined);
+    assert.equal(seen[0].PATH, process.env.PATH);
+  });
+
   test('прошлое обновление оборвалось после смены кода — повтор ставит версию, откат возвращает прежний код', async () => {
     for (const healthyAfterSwitch of [true, false]) {
       const { project, installed, release } = setup();
