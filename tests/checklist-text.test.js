@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { splitBullets } from '../src/checklist-text.js';
+import { splitBullets } from '../src/checklist-text.ts';
 
 test('строки с маркерами уходят в пункты, пустые пропадают', () => {
   assert.deepEqual(splitBullets('Собрать КП\n• Цены\n- Фото\n* Меню\n\nИтог'), {

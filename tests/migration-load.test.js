@@ -1,65 +1,12 @@
-// Переезд из ОМА: перенос воронки (server/migration/load.js): воронка и этапы, сделки, история этапов,
-// примечания, звонки, файлы, задачи, доступ к воронке сотрудникам с ролью «только назначенные воронки».
+// Переезд из ОМА: перенос одной воронки. Воронка и этапы, сделки, история этапов, примечания, звонки, файлы, задачи,
+// доступ к воронке сотрудникам с ролью «только назначенные воронки».
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { createDb } from '../server/db.js';
-import { registerImportFunctions } from '../server/import/db-functions.js';
-import { createMigrationTables, mapGet } from '../server/migration/jobs.js';
-import { loadKeyIndex } from '../server/migration/match.js';
-import { loadPipeline, loadLoose } from '../server/migration/load.js';
-import { createAmoClient } from '../server/migration/amo-client.js';
-import { exportPipeline as exportPipelineOn, exportLoose as exportLooseOn } from '../server/migration/amo-export.js';
-import { FAKE_BASE, FAKE_TOKEN, fakeAmoFetch, fakeLookup, roomyStatfs } from './fixtures/amo/fake-amo.mjs';
+import { addUser, allUsers, freshDb, load, mapped, openExporter, patchExport, tmp } from './migration-kit.mjs';
 
-// место на диске — подделка: тест не зависит от свободного места на машине
-const exportPipeline = (client, id, dir, opts = {}) =>
-  exportPipelineOn(client, id, dir, { statfs: roomyStatfs, ...opts });
-const exportLoose = (client, dir, opts = {}) => exportLooseOn(client, dir, { statfs: roomyStatfs, ...opts });
-
-const FIX = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'amo');
-const tmp = prefix => fs.mkdtempSync(path.join(os.tmpdir(), `today-crm-${prefix}-`));
-const client = () =>
-  createAmoClient({
-    baseUrl: FAKE_BASE,
-    token: FAKE_TOKEN,
-    fetchImpl: fakeAmoFetch(FIX),
-    lookup: fakeLookup,
-    sleep: async () => {},
-  });
-
-async function exported(pipelineId, files = 'all') {
-  const dir = path.join(tmp('amo-export'), 'job');
-  await exportPipeline(client(), pipelineId, dir, { files });
-  return dir;
-}
-const readJson = (dir, name) => JSON.parse(fs.readFileSync(path.join(dir, `${name}.json`), 'utf8'));
-function patchExport(dir, name, edit) {
-  const data = readJson(dir, name);
-  edit(data);
-  fs.writeFileSync(path.join(dir, `${name}.json`), JSON.stringify(data));
-}
-
-function freshDb() {
-  const db = createDb(path.join(tmp('load'), 'crm.db'));
-  const ownerId = Number(
-    db
-      .prepare("INSERT INTO users (name,email,password_hash,role_id) VALUES ('Владелец','owner@example.test','x:y',1)")
-      .run().lastInsertRowid,
-  );
-  registerImportFunctions(db, { actor: ownerId, quiet: true });
-  createMigrationTables(db);
-  return { db, ownerId };
-}
-const addUser = (db, name, roleId = 1) =>
-  Number(
-    db
-      .prepare('INSERT INTO users (name,email,password_hash,role_id) VALUES (?,?,?,?)')
-      .run(name, `${name.toLowerCase()}@crm.test`, 'x:y', roleId).lastInsertRowid,
-  );
+const { exported, exportedPipeline } = await openExporter();
 const assignedRole = db =>
   Number(
     db
@@ -68,32 +15,14 @@ const assignedRole = db =>
       )
       .run().lastInsertRowid,
   );
-
-// все три сотрудника ОМА → сотрудники CRM «user»
-function allUsers(db, ids = {}) {
-  const a = ids[1] ?? addUser(db, 'Анна');
-  const b = ids[2] ?? addUser(db, 'Борис');
-  const v = ids[3] ?? addUser(db, 'Вера');
-  return {
-    ids: { 1: a, 2: b, 3: v },
-    users: { 1: { mode: 'user', userId: a }, 2: { mode: 'user', userId: b }, 3: { mode: 'user', userId: v } },
-  };
-}
-
-function run(db, ownerId, exportDir, { settings, pipeline, jobId = 1, uploadDir = tmp('uploads'), loose = false }) {
-  const index = loadKeyIndex(db);
-  const ctx = { jobId, ownerId, exportDir, settings, index, uploadDir, pipeline };
-  return db.transaction(() => (loose ? loadLoose(db, ctx) : loadPipeline(db, ctx)))();
-}
-const pl = (id, extra = {}) => ({ id, archive: false, targetName: undefined, ...extra });
 const all = (db, sql, ...a) => db.prepare(sql).all(...a);
 
 test('воронка 1: этапы с видами, сделки на этапах, связи, поля, история, примечания, звонки, файлы, задачи', async () => {
   const { db, ownerId } = freshDb();
-  const { users } = allUsers(db);
-  const dir = await exported(1);
+  const users = allUsers(db);
+  const dir = await exportedPipeline(1, 'all');
   const uploadDir = tmp('uploads');
-  const r = run(db, ownerId, dir, { settings: { users }, pipeline: pl(1), uploadDir });
+  const r = load(db, { ownerId, exportDir: dir, settings: { users }, pipeline: { id: 1 }, uploads: uploadDir });
 
   const pipe = db.prepare("SELECT * FROM pipelines WHERE name='Продажи'").get();
   assert.equal(r.pipelineId, pipe.id);
@@ -125,9 +54,9 @@ test('воронка 1: этапы с видами, сделки на этапа
   );
   assert.equal(deals[0].created_at, '2025-10-09 08:55:01');
   // основной контакт и связи: сделка 101 — контакты 11 и 13, компания 21; 102: контакты 12 (склеен с 11) и 13
-  const contactOf = src => mapGet(db, 'contact', src);
+  const contactOf = src => mapped(db, 'contact', src);
   assert.equal(deals[0].contact_id, contactOf(11));
-  assert.equal(deals[0].company_id, mapGet(db, 'company', 21));
+  assert.equal(deals[0].company_id, mapped(db, 'company', 21));
   assert.deepEqual(
     all(db, 'SELECT contact_id FROM deal_contacts WHERE deal_id=? ORDER BY contact_id', deals[1].id)
       .map(x => x.contact_id)
@@ -154,8 +83,8 @@ test('воронка 1: этапы с видами, сделки на этапа
     db.prepare('SELECT event FROM activity WHERE deal_id=?').pluck().get(deals[0].id),
     'Перенесено из ОМА, сделка #101',
   );
-  assert.equal(mapGet(db, 'deal', 101), deals[0].id);
-  assert.ok(mapGet(db, 'stage', '1:1001') && mapGet(db, 'stage', '1:142') !== mapGet(db, 'stage', '1:143'));
+  assert.equal(mapped(db, 'deal', 101), deals[0].id);
+  assert.ok(mapped(db, 'stage', '1:1001') && mapped(db, 'stage', '1:142') !== mapped(db, 'stage', '1:143'));
 
   // история этапов: у 101 «создана» + дубль статуса, у 103 после событий — прыжок на текущий этап
   const hist = id =>
@@ -261,8 +190,8 @@ test('воронка 1: этапы с видами, сделки на этапа
 
 test('задача на весь день и выполненная задача', async () => {
   const { db, ownerId } = freshDb();
-  const { users } = allUsers(db);
-  const dir = await exported(1, 'none');
+  const users = allUsers(db);
+  const dir = await exportedPipeline(1, 'none');
   patchExport(dir, 'tasks', t => {
     t[0].complete_till = 86399 - 3 * 3600 + 86400 * 20000; // конец дня по Москве
     t[1].is_completed = true;
@@ -270,7 +199,7 @@ test('задача на весь день и выполненная задача
     t[1].result = { text: 'Сделано' };
     t[1].duration = 1800;
   });
-  run(db, ownerId, dir, { settings: { users }, pipeline: pl(1) });
+  load(db, { ownerId, exportDir: dir, settings: { users }, pipeline: { id: 1 } });
   const [a, b] = all(db, 'SELECT * FROM tasks ORDER BY id');
   assert.equal(a.all_day, 1);
   assert.equal(a.duration_minutes, 0);
@@ -282,13 +211,15 @@ test('задача на весь день и выполненная задача
 
 test('archive: воронка сразу в архиве; имя занято и есть targetName — воронка с этим именем; имя занято без него — ошибка', async () => {
   const { db, ownerId } = freshDb();
-  const { users } = allUsers(db);
+  const users = allUsers(db);
   db.prepare("INSERT INTO pipelines (name,sort_order) VALUES ('Продажи',5)").run();
-  const dir = await exported(1, 'none');
-  assert.throws(() => run(db, ownerId, dir, { settings: { users }, pipeline: pl(1) }), /Продажи/);
-  const r = run(db, ownerId, dir, {
+  const dir = await exportedPipeline(1, 'none');
+  assert.throws(() => load(db, { ownerId, exportDir: dir, settings: { users }, pipeline: { id: 1 } }), /Продажи/);
+  const r = load(db, {
+    ownerId,
+    exportDir: dir,
     settings: { users },
-    pipeline: pl(1, { archive: true, targetName: ' Продажи (ОМА) ' }),
+    pipeline: { id: 1, archive: true, name: ' Продажи (ОМА) ' },
   });
   const row = db.prepare('SELECT * FROM pipelines WHERE id=?').get(r.pipelineId);
   assert.equal(row.name, 'Продажи (ОМА)');
@@ -302,7 +233,7 @@ test('доступ к воронке: назначенные воронки от
   const anna = addUser(db, 'Анна'); // роль «владелец»: воронки и так видны
   const vera = addUser(db, 'Вера', role);
   const zed = addUser(db, 'Зед', role); // сделок нет
-  const dir = await exported(1, 'none');
+  const dir = await exportedPipeline(1, 'none');
   const settings = {
     users: {
       1: { mode: 'user', userId: anna },
@@ -310,7 +241,7 @@ test('доступ к воронке: назначенные воронки от
       3: { mode: 'user', userId: vera },
     },
   };
-  const r = run(db, ownerId, dir, { settings, pipeline: pl(1) });
+  const r = load(db, { ownerId, exportDir: dir, settings, pipeline: { id: 1 } });
   const boris = db.prepare("SELECT id FROM users WHERE email='boris@example.test'").pluck().get();
   assert.ok(boris);
   assert.deepEqual(
@@ -328,16 +259,37 @@ test('доступ к воронке: назначенные воронки от
   assert.ok(journal.every(j => j.event.includes('Продажи') && j.user_id === ownerId));
 });
 
+// Назвать их в настройках нельзя (migration-load-people), но стать такими сотрудник может, пока идёт перенос.
+test('доступ к воронке: отключённому и гостю она не открывается', async () => {
+  const { db, ownerId } = freshDb();
+  const role = assignedRole(db);
+  const guestRole = db.prepare("SELECT id FROM roles WHERE kind='guest'").pluck().get();
+  const [worker, guest, off] = ['Вера', 'Гость', 'Олег'].map(name => addUser(db, name, role));
+  db.prepare("UPDATE roles SET pipeline_scope='assigned' WHERE id=?").run(guestRole);
+  const dir = await exportedPipeline(1, 'none');
+  const users = Object.fromEntries([worker, guest, off].map((userId, i) => [i + 1, { mode: 'user', userId }]));
+  db.exec(`CREATE TRIGGER off AFTER INSERT ON deals BEGIN
+    UPDATE users SET disabled_at=1 WHERE id=${off};
+    UPDATE users SET role_id=${guestRole} WHERE id=${guest};
+  END`);
+  const r = load(db, { ownerId, exportDir: dir, settings: { users }, pipeline: { id: 1 } });
+  assert.deepEqual(
+    r.opened.map(o => o.userId),
+    [worker],
+  );
+  assert.deepEqual(all(db, 'SELECT user_id FROM user_pipelines'), [{ user_id: worker }]);
+});
+
 test('две воронки с общим контактом: его примечания, задачи и звонки не задваиваются', async () => {
   const { db, ownerId } = freshDb();
-  const { users } = allUsers(db);
+  const users = allUsers(db);
   const settings = { users };
   // контакт 13 — в сделках обеих воронок; примечание 10 (sms) и сделки разные
-  const d1 = await exported(1, 'none');
-  const d2 = await exported(2, 'none');
-  const r1 = run(db, ownerId, d1, { settings, pipeline: pl(1), jobId: 1 });
+  const d1 = await exportedPipeline(1, 'none');
+  const d2 = await exportedPipeline(2, 'none');
+  const r1 = load(db, { ownerId, exportDir: d1, settings, pipeline: { id: 1 }, job: 1 });
   const notesAfter1 = db.prepare("SELECT COUNT(*) FROM entity_notes WHERE entity_type='contact'").pluck().get();
-  const r2 = run(db, ownerId, d2, { settings, pipeline: pl(2), jobId: 1 });
+  const r2 = load(db, { ownerId, exportDir: d2, settings, pipeline: { id: 2 }, job: 1 });
   assert.notEqual(r1.pipelineId, r2.pipelineId);
   assert.equal(db.prepare("SELECT COUNT(*) FROM entity_notes WHERE body='Привет'").pluck().get(), 1);
   assert.equal(db.prepare("SELECT COUNT(*) FROM entity_notes WHERE entity_type='contact'").pluck().get(), notesAfter1);
@@ -351,14 +303,14 @@ test('две воронки с общим контактом: его приме�
 
 test('номера из примечаний контакта и его сделок — только в пустые «Мобильный» и «Рабочий»', async () => {
   const { db, ownerId } = freshDb();
-  const { users } = allUsers(db);
-  const dir = await exported(1, 'none');
+  const users = allUsers(db);
+  const dir = await exportedPipeline(1, 'none');
   patchExport(dir, 'notes', n => {
     n.leads[0].params.text = 'Звонить +7 (903) 555-66-77 или 8 495 123-45-67';
     n.contacts[0].params.text = 'Второй +7 (916) 000-11-22'; // у контакта 11 телефон уже есть — не затирается
   });
-  run(db, ownerId, dir, { settings: { users }, pipeline: pl(1) });
-  const c = db.prepare('SELECT phone,work_phone FROM contacts WHERE id=?').get(mapGet(db, 'contact', 11));
+  load(db, { ownerId, exportDir: dir, settings: { users }, pipeline: { id: 1 } });
+  const c = db.prepare('SELECT phone,work_phone FROM contacts WHERE id=?').get(mapped(db, 'contact', 11));
   // контакт 11 (основной у сделки 101): мобильный из ОМА остаётся, городской из примечания — в пустой «Рабочий»
   assert.equal(c.phone, '+7 (999) 111-22-33');
   assert.equal(c.work_phone, '+7 (495) 123-45-67');
@@ -366,12 +318,12 @@ test('номера из примечаний контакта и его сдел
 
 test('файл без выгрузки пропускается; повторный перенос той же выгрузки не задваивает примечания и задачи', async () => {
   const { db, ownerId } = freshDb();
-  const { users } = allUsers(db);
-  const dir = await exported(1, 'all');
+  const users = allUsers(db);
+  const dir = await exportedPipeline(1, 'all');
   fs.rmSync(path.join(dir, 'files', '7'));
-  run(db, ownerId, dir, { settings: { users }, pipeline: pl(1, { targetName: 'Продажи 1' }), jobId: 1 });
+  load(db, { ownerId, exportDir: dir, settings: { users }, pipeline: { id: 1, name: 'Продажи 1' }, job: 1 });
   assert.equal(db.prepare('SELECT COUNT(*) FROM attachments').pluck().get(), 1);
-  run(db, ownerId, dir, { settings: { users }, pipeline: pl(1, { targetName: 'Продажи 2' }), jobId: 2 });
+  load(db, { ownerId, exportDir: dir, settings: { users }, pipeline: { id: 1, name: 'Продажи 2' }, job: 2 });
   assert.equal(db.prepare('SELECT COUNT(*) FROM tasks').pluck().get(), 3);
   assert.equal(db.prepare('SELECT COUNT(*) FROM notes').pluck().get(), 3);
   assert.equal(db.prepare('SELECT COUNT(*) FROM attachments').pluck().get(), 1);
@@ -379,10 +331,9 @@ test('файл без выгрузки пропускается; повторн�
 
 test('loadLoose: контакты и компании без сделок, их примечания и задачи; воронки нет', async () => {
   const { db, ownerId } = freshDb();
-  const { users } = allUsers(db);
-  const dir = path.join(tmp('amo-loose'), 'job');
-  await exportLoose(client(), dir, { files: 'none' });
-  const r = run(db, ownerId, dir, { settings: { users }, loose: true });
+  const users = allUsers(db);
+  const dir = path.join(await exported({ loose: true }), 'loose');
+  const r = load(db, { ownerId, exportDir: dir, settings: { users } });
   assert.equal(r.pipelineId, null);
   assert.deepEqual(r.opened, []);
   assert.equal(db.prepare('SELECT COUNT(*) FROM deals').pluck().get(), 0);
@@ -394,10 +345,16 @@ test('loadLoose: контакты и компании без сделок, их 
 
 test('I2: повторный loadPipeline той же выгрузки в другой транзакции: сделки, примечания, задачи, файлы не задваиваются', async () => {
   const { db, ownerId } = freshDb();
-  const { users } = allUsers(db);
-  const dir = await exported(1, 'all');
+  const users = allUsers(db);
+  const dir = await exportedPipeline(1, 'all');
   const uploadDir = tmp('uploads');
-  const r1 = run(db, ownerId, dir, { settings: { users }, pipeline: pl(1, { targetName: 'П1' }), uploadDir });
+  const r1 = load(db, {
+    ownerId,
+    exportDir: dir,
+    settings: { users },
+    pipeline: { id: 1, name: 'П1' },
+    uploads: uploadDir,
+  });
   const rows = () =>
     [
       'deals',
@@ -411,25 +368,32 @@ test('I2: повторный loadPipeline той же выгрузки в дру
     ].map(t => db.prepare(`SELECT COUNT(*) FROM ${t}`).pluck().get());
   const before = rows();
   const files = fs.readdirSync(uploadDir).length;
-  const r2 = run(db, ownerId, dir, { settings: { users }, pipeline: pl(1, { targetName: 'П2' }), uploadDir, jobId: 2 });
+  const r2 = load(db, {
+    ownerId,
+    exportDir: dir,
+    settings: { users },
+    pipeline: { id: 1, name: 'П2' },
+    uploads: uploadDir,
+    job: 2,
+  });
   assert.deepEqual(rows(), before);
   assert.equal(fs.readdirSync(uploadDir).length, files);
-  assert.equal(r2.stats.dealsReused, 4);
-  assert.equal(r1.stats.dealsReused, 0);
+  assert.equal(r2.dealsReused, 4);
+  assert.equal(r1.dealsReused, 0);
   assert.equal(r2.counts.deals, r1.counts.deals);
   // воронка, уже перенесённая по карте этапов, не создаётся заново — перенос доливает в неё,
   // targetName второго раза не применяется
   assert.equal(r2.pipelineId, r1.pipelineId);
-  assert.equal(r2.stats.pipelineReused, true);
-  assert.equal(r1.stats.pipelineReused, false);
+  assert.equal(r2.pipelineReused, true);
+  assert.equal(r1.pipelineReused, false);
   assert.equal(db.prepare("SELECT COUNT(*) FROM pipelines WHERE name='П2'").pluck().get(), 0);
   assert.equal(db.prepare('SELECT name FROM pipelines WHERE id=?').pluck().get(r1.pipelineId), 'П1');
 });
 
 test('I1: пропущенное не теряется молча: вложения, чужие записи, поля, задачи; номер, занятый другим контактом, — в skipped', async () => {
   const { db, ownerId } = freshDb();
-  const { users } = allUsers(db);
-  const dir = await exported(1, 'all');
+  const users = allUsers(db);
+  const dir = await exportedPipeline(1, 'all');
   fs.rmSync(path.join(dir, 'files', '7'));
   patchExport(dir, 'notes', n => {
     n.leads.push({
@@ -462,7 +426,7 @@ test('I1: пропущенное не теряется молча: вложен�
     const c12 = c.find(x => x.id === 12);
     c12.custom_fields_values = c12.custom_fields_values.filter(v => v.field_code !== 'PHONE');
   });
-  const r = run(db, ownerId, dir, { settings: { users }, pipeline: pl(1) });
+  const r = load(db, { ownerId, exportDir: dir, settings: { users }, pipeline: { id: 1 } });
   const by = kind => r.skipped.filter(s => s.kind === kind);
   assert.deepEqual(
     by('file')
@@ -491,33 +455,33 @@ test('I1: пропущенное не теряется молча: вложен�
 
 test('I1: список skipped обрезан до 200, счётчик по видам полный', async () => {
   const { db, ownerId } = freshDb();
-  const { users } = allUsers(db);
-  const dir = await exported(1, 'none');
+  const users = allUsers(db);
+  const dir = await exportedPipeline(1, 'none');
   patchExport(dir, 'tasks', t => {
     for (let i = 0; i < 250; i++)
       t.push({ id: 1000 + i, entity_id: 99999, entity_type: 'leads', text: 'x', created_at: 1 });
   });
-  const r = run(db, ownerId, dir, { settings: { users }, pipeline: pl(1) });
+  const r = load(db, { ownerId, exportDir: dir, settings: { users }, pipeline: { id: 1 } });
   assert.equal(r.skipped.length, 200);
   assert.equal(r.skippedCount.task, 250);
 });
 
 test('I1: не-«дубль» ошибка при записи номера из примечания идёт наружу', async () => {
   const { db, ownerId } = freshDb();
-  const { users } = allUsers(db);
-  const dir = await exported(1, 'none');
+  const users = allUsers(db);
+  const dir = await exportedPipeline(1, 'none');
   patchExport(dir, 'notes', n => (n.leads[0].params.text = 'Звонить +7 (903) 555-66-77'));
   patchExport(dir, 'contacts', c => {
     for (const x of c) x.custom_fields_values = (x.custom_fields_values ?? []).filter(v => v.field_code !== 'PHONE');
   });
   db.exec(`CREATE TRIGGER boom BEFORE UPDATE OF phone ON contacts BEGIN SELECT RAISE(ABORT, 'другая беда'); END`);
-  assert.throws(() => run(db, ownerId, dir, { settings: { users }, pipeline: pl(1) }), /другая беда/);
+  assert.throws(() => load(db, { ownerId, exportDir: dir, settings: { users }, pipeline: { id: 1 } }), /другая беда/);
 });
 
 test('I3: id примечания «../x» и ссылка-символьная в files/ не копируются, идут в skipped', async () => {
   const { db, ownerId } = freshDb();
-  const { users } = allUsers(db);
-  const dir = await exported(1, 'all');
+  const users = allUsers(db);
+  const dir = await exportedPipeline(1, 'all');
   const uploadDir = tmp('uploads');
   const secret = path.join(tmp('secret'), 'secret.txt');
   fs.writeFileSync(secret, 'TOP SECRET');
@@ -534,7 +498,7 @@ test('I3: id примечания «../x» и ссылка-символьная 
       params: { original_name: 'x' },
     }),
   );
-  const r = run(db, ownerId, dir, { settings: { users }, pipeline: pl(1), uploadDir });
+  const r = load(db, { ownerId, exportDir: dir, settings: { users }, pipeline: { id: 1 }, uploads: uploadDir });
   assert.deepEqual(db.prepare('SELECT filename FROM attachments').pluck().all(), ['contract.pdf']);
   assert.deepEqual(
     r.skipped
@@ -552,18 +516,20 @@ test('I3: id примечания «../x» и ссылка-символьная 
 
 test('M1: в воронке только «Неразобранное» (или этапов нет) — понятная ошибка до записи', async () => {
   const { db, ownerId } = freshDb();
-  const { users } = allUsers(db);
-  const dir = await exported(1, 'none');
+  const users = allUsers(db);
+  const dir = await exportedPipeline(1, 'none');
   patchExport(dir, 'pipeline', p => p._embedded.statuses.forEach(s => (s.type = 1)));
-  assert.throws(() => run(db, ownerId, dir, { settings: { users }, pipeline: pl(1) }), /нет этапов для переноса/);
+  assert.throws(
+    () => load(db, { ownerId, exportDir: dir, settings: { users }, pipeline: { id: 1 } }),
+    /нет этапов для переноса/,
+  );
   assert.equal(db.prepare("SELECT COUNT(*) FROM pipelines WHERE name='Продажи'").pluck().get(), 0);
 });
 
 test('M7: примечание из одних пробелов — в skipped «пустое примечание», сверка «Примечаний и звонков» сходится', async () => {
-  const { verifyPipeline } = await import('../server/migration/verify.js');
   const { db, ownerId } = freshDb();
-  const { users } = allUsers(db);
-  const dir = await exported(1, 'all');
+  const users = allUsers(db);
+  const dir = await exportedPipeline(1, 'all');
   patchExport(dir, 'notes', n => {
     n.leads.push({
       id: 95,
@@ -574,14 +540,14 @@ test('M7: примечание из одних пробелов — в skipped �
       params: { text: '   \n  ' },
     });
   });
-  const r = run(db, ownerId, dir, { settings: { users }, pipeline: pl(1) });
+  const r = load(db, { ownerId, exportDir: dir, settings: { users }, pipeline: { id: 1 } });
   assert.deepEqual(
     r.skipped.filter(s => s.kind === 'note').map(s => [s.srcId, s.reason]),
     [['95', 'пустое примечание']],
   );
   assert.equal(r.skippedCount.note, 1);
-  assert.equal(mapGet(db, 'note', 95), undefined);
-  const { rows } = verifyPipeline(db, dir, r.pipelineId, { skippedCount: r.skippedCount });
+  assert.equal(mapped(db, 'note', 95), undefined);
+  const { rows } = r.verify;
   const notes = rows.find(row => row.what === 'Примечания и звонки');
   assert.equal(notes.ok, true, JSON.stringify(notes));
   assert.equal(notes.skipped, 1);

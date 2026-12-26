@@ -163,7 +163,7 @@
   background: var(--surface);
 }
 
-/* выполненная задача — одной строкой журнала с зелёной галочкой (DoneTask в DealPage.jsx) */
+/* выполненная задача — одной строкой журнала с зелёной галочкой (DoneTask в DealPage.tsx) */
 .deal-detail .detail-timeline .timeline-item.done-task {
   display: flex;
   flex-wrap: wrap;

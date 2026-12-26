@@ -1,7 +1,7 @@
 // Ссылки на экраны с фильтрами («уникальные ссылки, чтобы пересылать коллегам»)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { encodeFilter, decodeFilter, withQuery } from '../src/share-url.js';
+import { encodeFilter, decodeFilter, withQuery } from '../src/share-url.ts';
 
 const empty = { preset: '', name: '', stageIds: [], owners: [], fields: {} };
 

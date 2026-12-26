@@ -5,9 +5,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { existsSync, unlinkSync } from 'node:fs';
+import { existsSync, unlinkSync, utimesSync } from 'node:fs';
 import { join } from 'node:path';
-import { cleanImage, PREVIEW_SIDE } from '../server/image-clean.js';
+
+// длинная сторона превью (rust/crates/crm-server/src/picture.rs)
+const PREVIEW_SIDE = 320;
 import { cookieClient, openServer } from './api-harness.mjs';
 
 const require = createRequire(import.meta.url);
@@ -26,21 +28,6 @@ const photo = (width = 2400, height = 1800) => {
     }
   return jpeg.encode({ data, width, height }, 92).data;
 };
-
-test('превью: JPEG не больше PREVIEW_SIDE по длинной стороне и лёгкий', async () => {
-  const original = photo();
-  const out = await cleanImage(original);
-  assert.ok(out.preview, 'у картинки есть превью');
-  const small = jpeg.decode(out.preview);
-  assert.equal(Math.max(small.width, small.height), PREVIEW_SIDE);
-  assert.equal(small.width / small.height, 2400 / 1800);
-  assert.ok(out.preview.length < 40 * 1024, `превью ${out.preview.length} байт`);
-  assert.ok(out.preview.length * 20 < out.buffer.length, 'превью в десятки раз легче картинки');
-  // маленькая картинка не увеличивается
-  const tiny = await cleanImage(photo(200, 100));
-  const t = jpeg.decode(tiny.preview);
-  assert.deepEqual([t.width, t.height], [200, 100]);
-});
 
 test('маршрут превью: отдаётся лёгкая копия, у старого вложения делается при первом показе, права как у просмотра', async () => {
   const { db, dir, base, close } = await openServer('preview');
@@ -86,8 +73,9 @@ test('маршрут превью: отдаётся лёгкая копия, у 
     assert.ok(existsSync(previewFile), 'превью старого вложения сохранено при первом показе');
 
     // ночная уборка файлов без записи в базе превью не трогает
-    const { sweepOrphanFiles } = await import('../server/maintenance.js');
-    sweepOrphanFiles(db, join(dir, 'uploads'), Date.now() + 3 * 86400000);
+    const old = new Date(Date.now() - 3 * 86400000);
+    utimesSync(previewFile, old, old);
+    await request('/maintenance/run', 'POST', {}, 200);
     assert.ok(existsSync(previewFile), 'превью не ушло в карантин');
 
     // не картинка — 415, чужая сделка — как у просмотра

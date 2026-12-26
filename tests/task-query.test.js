@@ -1,10 +1,10 @@
-// Равенство правил: задачи, которые раньше показывал браузер (visibleTasks из src/task-filter.js по всем задачам),
-// и задачи, которые теперь отдаёт сервер по тем же вкладке, фильтру и поиску (server/task-query.js + src/task-query.js).
+// Равенство правил: задачи, которые раньше показывал браузер (visibleTasks из src/task-filter.ts по всем задачам),
+// и задачи, которые теперь отдаёт сервер по тем же вкладке, фильтру и поиску (crm-core/src/entities/tasks.rs).
 // Случайные задачи и 300 случайных фильтров: списки номеров должны совпасть один в один.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { visibleTasks, taskPeriods } from '../src/task-filter.js';
-import { taskParams } from '../src/task-query.js';
+import { visibleTasks, taskPeriods } from '../src/task-filter.ts';
+import { taskParams } from '../src/task-query.ts';
 import { cookieClient, openServer } from './api-harness.mjs';
 
 test('задачи: сервер отдаёт ровно то, что раньше отбирал браузер', async () => {

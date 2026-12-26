@@ -1,19 +1,20 @@
-# today CRM: проверки на каждый коммит. Выпуск на сервер (deploy/release.sh) идёт только с зелёным CI.
-# Экономия минут GitHub:
-# - новый коммит отменяет ещё идущий прогон прежнего;
-# - если с последнего зелёного прогона менялась только документация (docs/, *.md), тесты, e2e и образ не гоняем
-#   (прогон при этом есть и зелёный: сторож выкладки требует прогон по коммиту, paths-ignore дал бы «прогонов нет»);
-# - e2e в двух браузерах и тесты скорости (npm run test:speed) — только в каждом десятом прогоне и по кнопке
-#   (workflow_dispatch); перед каждым выпуском полный прогон делает машина разработчика (deploy/release.sh).
-# - всё, кроме e2e, — одной задачей, юнит-тесты в два потока: 8 оплачиваемых минут обычного прогона → около 4–5.
-#   Минуты сверх бесплатных 2 000 оплачиваются.
+# today CRM: проверки на GitHub. Только ручной запуск: репозиторий закрытый, минуты сверх бесплатных платные.
+# Кнопка Run workflow на вкладке Actions или
+#   gh workflow run ci.yml --ref <ветка>            — всё, кроме тестов скорости и браузеров, одна задача
+#   gh workflow run ci.yml --ref <ветка> -f full=true — ещё тесты скорости и e2e в двух браузерах, пять задач
+# Коммиты и pull request проверяет машина разработчика (docs/dev/README.md). Сторож выкладки (deploy/release.sh) ждёт
+# зелёный прогон по коммиту: перед выпуском запустите CI на нём.
+# Новый запуск на той же ветке отменяет ещё идущий прежний. GitHub округляет каждую задачу до минуты вверх, поэтому
+# всё, кроме e2e, — одной задачей.
 name: CI
 
 on:
   workflow_dispatch:
-  pull_request:
-  push:
-    branches: [main]
+    inputs:
+      full:
+        description: Ещё тесты скорости и e2e в Chromium и WebKit (дороже)
+        type: boolean
+        default: false
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -21,100 +22,117 @@ concurrency:
 
 permissions:
   contents: read
-  actions: read
 
 jobs:
-  # одна задача на всё, кроме e2e: GitHub округляет каждую задачу до минуты вверх, три задачи стоили 8 минут
-  # при 5 минутах работы.
-  # Что поменялось с последнего зелёного прогона: только документация — тесты и образ пропускаем
   test:
     name: Тесты, сборка и образ
     runs-on: ubuntu-latest
-    timeout-minutes: 20
-    outputs:
-      code: ${{ steps.diff.outputs.code }}
-      # полный прогон (e2e и тесты скорости): каждый десятый прогон и по кнопке. В выражениях GitHub нет остатка от
-      # деления, поэтому считаем в шаге
-      full: ${{ steps.full.outputs.full }}
+    # в образе собирается ещё и программа на Rust
+    timeout-minutes: 35
     steps:
-      - id: full
-        name: Полный ли прогон
-        run: |
-          if [ "${{ github.event_name }}" = workflow_dispatch ] || [ $((GITHUB_RUN_NUMBER % 10)) -eq 0 ]; then
-            echo "full=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "full=false" >> "$GITHUB_OUTPUT"
-          fi
       - name: Код репозитория с историей
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - id: diff
-        name: Сравнить с последним зелёным коммитом
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          LAST=$(gh run list -R "$GITHUB_REPOSITORY" --workflow CI --branch main --status success -L 1 --json headSha -q '.[0].headSha' || true)
-          if [ "${{ github.event_name }}" = push ] && [ -n "$LAST" ] && git cat-file -e "$LAST^{commit}" 2>/dev/null; then
-            FILES=$(git diff --name-only "$LAST" "$GITHUB_SHA")
-            echo "С зелёного ${LAST:0:7} поменялось:"; echo "$FILES"
-            if [ -n "$FILES" ] && ! grep -vqE '^docs/|\.md$' <<<"$FILES"; then
-              echo "code=false" >> "$GITHUB_OUTPUT"; echo "Только документация — тесты, e2e и образ пропускаем"; exit 0
-            fi
-          fi
-          echo "code=true" >> "$GITHUB_OUTPUT"
       - name: Node.js 24 с кэшем npm
-        if: steps.diff.outputs.code == 'true'
         uses: actions/setup-node@v4
         with:
           cache: npm
           node-version: '24'
       - name: Установить зависимости
-        if: steps.diff.outputs.code == 'true'
-        run: npm ci
+        run: |
+          npm ci
+          npm ci --prefix connectors/telegram --ignore-scripts
       - name: Формат
-        if: steps.diff.outputs.code == 'true'
         run: npm run format:check
       - name: Линтер
-        if: steps.diff.outputs.code == 'true'
         run: npm run lint
+      - name: Проверка типов интерфейса и моста Telegram
+        run: npm run typecheck
+      # Только точное совпадение зависимостей, без restore-keys: с ними каждый новый кэш вбирал весь прежний, за два дня
+      # вырос с 0,15 до 1,5 ГБ, и на сборке образов кончился диск (прогон 51296322238)
+      - name: Кэш зависимостей и сборки Rust
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            rust/target
+          key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust/rust-toolchain.toml') }}-${{ hashFiles('rust/Cargo.lock', 'rust/**/Cargo.toml') }}
+      - name: Формат, Clippy и тесты Rust
+        working-directory: rust
+        env:
+          # На новой машине данные инкрементальной сборки только увеличивают размер кэша.
+          CARGO_INCREMENTAL: '0'
+        run: |
+          cargo fmt --check
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test --workspace
+      # Android SDK и .NET машины GitHub нам не нужны, а весят гигабайты. Без места сборка падает или зависает,
+      # а журнал прогона теряется
+      - name: Освободить диск
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet
+          df -h /
+      # рабочий образ собирается и отвечает (модуль, не попавший в образ, нашли только вручную).
+      # Обычно сборка всех трёх идёт около 6 минут. Каждый образ — своим шагом с выводом и пределом времени: зависшая
+      # сборка раньше молча съедала весь предел задачи, и было не видно, на чём она встала
+      - name: Собрать образ CRM
+        # размер и скорость программы здесь не важны, без LTO она собирается быстрее
+        timeout-minutes: 12
+        run: docker build --progress=plain --build-arg CARGO_PROFILE_RELEASE_LTO=off --build-arg CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 -t today-crm:ci .
+      # тестам и e2e нужна та же программа: берём из образа, второй раз не компилируем
+      - name: Достать программу CRM из образа
+        run: |
+          mkdir -p rust/target/release rust/target/ci
+          docker create --name crm-bin today-crm:ci
+          docker cp crm-bin:/usr/local/bin/today-crm-server rust/target/release/
+          docker rm crm-bin
+          cp rust/target/release/today-crm-server rust/target/ci/
       # два потока: без числа Node берёт ядер на одно меньше — на машине GitHub (2 ядра) один поток, 226 с
       - name: Юнит-тесты
-        if: steps.diff.outputs.code == 'true'
         run: node --test --test-concurrency=2 tests/*.test.js
-      - name: Загрузчики данных (tools/import)
-        if: steps.diff.outputs.code == 'true'
-        run: npm run test:import
-      # тесты скорости (время ответов, очереди тяжёлых запросов) зависят от нагрузки машины: каждый десятый прогон и по кнопке
+      # тесты скорости (время ответов, очереди тяжёлых запросов) зависят от нагрузки машины: только с галочкой full
       - name: Тесты скорости
-        if: steps.diff.outputs.code == 'true' && steps.full.outputs.full == 'true'
+        if: inputs.full
         run: npm run test:speed
       - name: Сборка интерфейса
-        if: steps.diff.outputs.code == 'true'
         run: npm run build
-      # рабочий образ собирается и отвечает (модуль, не попавший в образ, нашли только вручную)
-      - name: Собрать образ
-        if: steps.diff.outputs.code == 'true'
-        run: docker build -q -t today-crm:ci .
+      - name: Сохранить программы для e2e
+        if: inputs.full
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-binaries
+          path: rust/target/ci/
+          if-no-files-found: error
+          retention-days: 1
+      - name: Собрать образ с коннектором Telegram
+        timeout-minutes: 5
+        run: docker build --progress=plain --target bundle --build-arg CARGO_PROFILE_RELEASE_LTO=off --build-arg CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 .
+      - name: Собрать образ демо
+        timeout-minutes: 5
+        run: docker build --progress=plain --target demo --build-arg CARGO_PROFILE_RELEASE_LTO=off --build-arg CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 .
       - name: Запустить контейнер
-        if: steps.diff.outputs.code == 'true'
         run: docker run -d --name today-crm -p 127.0.0.1:3001:3001 today-crm:ci
       - name: CRM отвечает
-        if: steps.diff.outputs.code == 'true'
         run: |
           for attempt in $(seq 1 30); do
-            if curl -fsS http://127.0.0.1:3001/api/status; then exit 0; fi
+            if curl -fsS http://127.0.0.1:3001/api/status; then
+              docker exec today-crm today-crm-server healthcheck
+              docker exec today-crm today-crm-server backup create /app/backups
+              exit 0
+            fi
             sleep 2
           done
           docker logs today-crm
           exit 1
 
-  # автотесты интерфейса в Chromium и WebKit (движок Safari): каждый десятый прогон и по кнопке;
+  # автотесты интерфейса в Chromium и WebKit (движок Safari): только с галочкой full;
   # у каждого браузера свой сервер со свежей демо-базой
   e2e:
     name: Автотесты интерфейса (${{ matrix.browser }} ${{ matrix.shard }}/${{ matrix.of }})
     needs: test
-    if: needs.test.outputs.code == 'true' && needs.test.outputs.full == 'true'
+    if: inputs.full
     runs-on: ubuntu-latest
     # каждый браузер — своей задачей параллельно, по два потока (playwright.config.js). Оба браузера одной задачей
     # в один поток шли 28–30 мин при пределе 30. WebKit на Linux в 2–2,5 раза медленнее Chromium:
@@ -144,6 +162,12 @@ jobs:
         run: npm ci
       - name: Сборка интерфейса
         run: npm run build
+      - name: Программы Rust
+        uses: actions/download-artifact@v4
+        with:
+          name: e2e-binaries
+          path: rust/target/release
+      - run: chmod +x rust/target/release/today-crm-*
       - name: Браузеры Playwright
         run: npx playwright install --with-deps ${{ matrix.browser }}
       - name: Прогон e2e

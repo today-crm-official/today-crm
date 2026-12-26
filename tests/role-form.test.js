@@ -1,13 +1,18 @@
 // Экран «Роли»: раскладка прав по таблице «Действия» и рядам кнопок, гостевая роль,
-// подпись роли в списке и зеркало серверного решения «можно править роль».
+// подпись роли в списке. Кто какую роль правит и назначает — tests/access-mirror.test.js.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { RIGHTS, ALL_RIGHTS } from '../server/access/catalog.js';
-import { accessFor, mayChangeRole, roleContent } from '../server/access/policy.js';
-import { ACTION_ROWS, CHIP_GROUPS, draftOf, draftChanged, bodyOf, visibleCodes } from '../src/role-form.js';
-import { mayEditRole, mayAssignRole, roleSummary } from '../src/access.js';
-import en from '../src/i18n/en.js';
-import sr from '../src/i18n/sr.js';
+import { startServer } from './access-helpers.mjs';
+import { ALL_RIGHTS } from './crm-kit.mjs';
+import { ACTION_ROWS, CHIP_GROUPS, draftOf, draftChanged, bodyOf, visibleCodes } from '../src/role-form.ts';
+import { roleSummary } from '../src/access.ts';
+import en from '../src/i18n/en.ts';
+import sr from '../src/i18n/sr.ts';
+
+const { owner, call, close } = await startServer('role-form');
+// каталог прав, как его получает экран «Роли»
+const RIGHTS = (await call(owner, 'GET', '/rights')).body;
+await close();
 
 const ACTION_SECTIONS = ['Сделки', 'Контакты и компании', 'Задачи и примечания'];
 const actionCodes = () => ACTION_ROWS.flatMap(row => Object.values(row.cells).filter(Boolean));
@@ -104,81 +109,6 @@ test('черновик роли: изменён или нет, тело запр
   assert.deepEqual(blank, { name: '', rights: [], deal_scope: 'own', pipeline_scope: 'all' });
   assert.equal(draftChanged(blank, null), false);
   assert.equal(draftChanged({ ...blank, name: 'Стажёр' }, null), true);
-});
-
-// строка роли в базе → вид роли в /api/roles и сотрудник с этой ролью в /api/me (как их собирает сервер)
-const roleRow = (id, kind, rights, deal_scope = 'all', pipeline_scope = 'all') => ({
-  id,
-  kind,
-  rights_json: JSON.stringify(rights),
-  deal_scope,
-  pipeline_scope,
-  updated_at: 1,
-});
-const roleView = row => {
-  const content = roleContent(row);
-  return {
-    id: row.id,
-    kind: row.kind,
-    rights: content.rights,
-    deal_scope: content.dealScope,
-    pipeline_scope: content.pipelineScope,
-  };
-};
-const authOf = row => {
-  const access = accessFor({ ...row, role_id: row.id, id: 100 + row.id });
-  return {
-    req: { access },
-    auth: {
-      id: 100 + row.id,
-      role_id: row.id,
-      role_kind: access.kind,
-      rights: ALL_RIGHTS.filter(code => access.rights.has(code)),
-      deal_scope: access.dealScope,
-      pipeline_scope: access.pipelineScope,
-    },
-  };
-};
-
-test('mayEditRole совпадает с mayChangeRole сервера', () => {
-  const owner = roleRow(1, 'owner', ALL_RIGHTS);
-  const hr = roleRow(10, 'staff', ['deals.create', 'deals.edit', 'reports.day', 'settings.roles'], 'own', 'all');
-  const wider = roleRow(11, 'staff', ['deals.create', 'deals.delete'], 'own', 'all');
-  const narrower = roleRow(12, 'staff', ['deals.create', 'reports.day'], 'own', 'all');
-  const guest = roleRow(13, 'guest', [], 'all', 'assigned');
-  const cases = [
-    ['владелец правит обычную роль', owner, wider, true],
-    ['своя роль', hr, hr, false],
-    ['роль шире своей', hr, wider, false],
-    ['роль уже своей', hr, narrower, true],
-    ['роль владельца — даже владелец', owner, owner, false],
-    ['гостевая: видит все сделки назначенных воронок — шире «только свои»', hr, guest, false],
-  ];
-  for (const [name, who, target, expected] of cases) {
-    const { req, auth } = authOf(who);
-    assert.equal(mayChangeRole(req, target), expected, 'сервер: ' + name);
-    assert.equal(mayEditRole(auth, roleView(target)), expected, 'браузер: ' + name);
-  }
-  // гостевая роль у того, кто видит все сделки: не шире — можно, и браузер с сервером согласны
-  const wide = roleRow(14, 'staff', ['settings.roles'], 'all', 'all');
-  const { req, auth } = authOf(wide);
-  assert.equal(mayChangeRole(req, guest), true);
-  assert.equal(mayEditRole(auth, roleView(guest)), true);
-  assert.equal(mayEditRole(null, roleView(guest)), false);
-  assert.equal(mayEditRole(auth, null), false);
-});
-
-test('mayAssignRole совпадает с mayAssignRole сервера: роль владельца назначает только владелец, свою — можно', async () => {
-  const { mayAssignRole: serverAssign } = await import('../server/access/policy.js');
-  const owner = roleRow(1, 'owner', ALL_RIGHTS);
-  const hr = roleRow(10, 'staff', ['deals.create', 'settings.roles'], 'own', 'all');
-  const wider = roleRow(11, 'staff', ['deals.create', 'deals.delete'], 'own', 'all');
-  const narrower = roleRow(12, 'staff', ['deals.create'], 'own', 'all');
-  for (const who of [owner, hr])
-    for (const target of [owner, hr, wider, narrower]) {
-      const { req, auth } = authOf(who);
-      assert.equal(mayAssignRole(auth, roleView(target)), serverAssign(req, target), `${who.id} → ${target.id}`);
-    }
 });
 
 // подписи кнопок прав приходят с сервера (/api/rights, short) и переводятся словарём: сборщик ключей их не видит

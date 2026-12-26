@@ -1,6 +1,7 @@
 // Лицензия today CRM: полный текст AGPL-3.0 без правок, NOTICE с условиями пункта 7, CLA, поле license в package.json
-// и package-lock.json; лицензии всех пакетов npm, замороженных копий в vendor/ и шрифтов совместимы с AGPL.
+// и package-lock.json; лицензии всех пакетов npm и Rust, замороженных копий в vendor/ и шрифтов совместимы с AGPL.
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { test } from 'node:test';
@@ -25,13 +26,21 @@ const COMPATIBLE = new Set([
   'LGPL-3.0-or-later',
 ]);
 const DEV_ONLY = new Set(['CC-BY-4.0']);
+// у пакетов Rust: Unicode-3.0 — таблицы символов, CDLA-Permissive-2.0 — список корневых сертификатов (webpki-roots)
+const RUST = new Set([...COMPATIBLE, 'Unicode-3.0', 'Zlib', 'CDLA-Permissive-2.0']);
 
-// выражение SPDX: «A OR B» — годится любой вариант, «A AND B» — нужны все; скобки снаружи снимаются
+// выражение SPDX: «A OR B» — годится любой вариант, «A AND B» — нужны все, скобки — изнутри наружу;
+// «A/B» — прежняя запись «A OR B» у пакетов Rust
 function compatible(expression, allowed) {
-  const plain = expression.replace(/^\((.*)\)$/, '$1').trim();
-  if (plain.includes(' OR ')) return plain.split(' OR ').some(part => compatible(part, allowed));
-  if (plain.includes(' AND ')) return plain.split(' AND ').every(part => compatible(part, allowed));
-  return allowed.has(plain);
+  const plain = part =>
+    part.split(/ OR |\//).some(any => any.split(' AND ').every(id => id.trim() === 'да' || allowed.has(id.trim())));
+  let text = expression;
+  while (text.includes('(')) {
+    const next = text.replace(/\(([^()]*)\)/g, (_, part) => (plain(part) ? 'да' : 'нет'));
+    if (next === text) return false;
+    text = next;
+  }
+  return plain(text);
 }
 
 test('LICENSE — полный текст AGPL-3.0 без правок', () => {
@@ -76,6 +85,27 @@ test('пакеты npm: каждая лицензия совместима с AG
     if (!info.license || !compatible(info.license, allowed))
       wrong.push(`${path}: ${info.license || 'без лицензии'}${dev ? ' (сборка и тесты)' : ''}`);
   }
+  assert.deepEqual(wrong, [], 'лицензия вне списка — вопрос правообладателю и юристу');
+});
+
+test('выражения лицензий: скобки, AND, OR и косая черта', () => {
+  for (const good of ['MIT', '(MIT OR GPL-2.0-only)', 'ISC AND (Apache-2.0 OR GPL-2.0-only)', 'GPL-2.0-only/MIT'])
+    assert.ok(compatible(good, COMPATIBLE), good);
+  for (const bad of ['GPL-2.0-only', 'MIT AND GPL-2.0-only', '(MIT OR ISC) AND SSPL-1.0', 'MIT AND (SSPL-1.0', ''])
+    assert.ok(!compatible(bad, COMPATIBLE), bad);
+});
+
+test('пакеты Rust: каждая лицензия совместима с AGPL-3.0', () => {
+  const text = execFileSync(
+    'cargo',
+    ['metadata', '--manifest-path', 'rust/Cargo.toml', '--format-version', '1', '--locked'],
+    { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] },
+  );
+  const packages = JSON.parse(text).packages.filter(p => p.source);
+  assert.ok(packages.length > 100, 'cargo перечислил пакеты');
+  const wrong = packages
+    .filter(p => !p.license || !compatible(p.license, RUST))
+    .map(p => `${p.name} ${p.version}: ${p.license || 'без лицензии'}`);
   assert.deepEqual(wrong, [], 'лицензия вне списка — вопрос правообладателю и юристу');
 });
 

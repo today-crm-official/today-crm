@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { pickState, pickToggle, pickAll } from '../src/pick-select.js';
+import { pickState, pickToggle, pickAll } from '../src/pick-select.ts';
 
 const ids = ['1', '2', '3'];
 test('мультивыбор: всё, ничего, часть; «Выбрать всё / Снять всё»', () => {
@@ -23,7 +23,7 @@ test('мультивыбор: старый «∅» вперемешку с пу�
 });
 
 test('мультивыбор: раздел разом (группа воронок, избранное, архив)', async () => {
-  const { pickSet, pickPart } = await import('../src/pick-select.js');
+  const { pickSet, pickPart } = await import('../src/pick-select.ts');
   const ids = ['1', '2', '3', '4'];
   assert.deepEqual(pickSet(ids, [], ['3', '4'], false), ['1', '2'], 'снять группу из «всех»');
   assert.deepEqual(pickSet(ids, ['∅'], ['3', '4'], true), ['3', '4'], 'отметить группу из «ничего»');

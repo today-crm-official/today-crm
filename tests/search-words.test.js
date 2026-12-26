@@ -1,34 +1,10 @@
 // today CRM (жалоба команды): поиск по словам в любом порядке, «@ник» и ссылка t.me, знаки не мешают,
-// опечатки — вторым проходом с пометкой fuzzy. И «Пинг» / «КП» ставятся без текста.
+// опечатки — вторым проходом с пометкой fuzzy. Разбор запроса и расстояние между словами проверяет
+// rust/crates/crm-core/src/sql/search/tests.rs. И «Пинг» / «КП» ставятся без текста.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { editDistance, indexText, queryWords, typoLimit } from '../server/search-index.js';
-import { taskLabel, taskTextOk } from '../src/task-types.js';
+import { taskLabel, taskTextOk } from '../src/task-types.ts';
 import { cookieClient, openServer } from './api-harness.mjs';
-
-test('запрос делится на слова: «@», кавычки, ссылка t.me срезаются, почта остаётся целой', () => {
-  assert.deepEqual(queryWords('@yafffi'), ['yafffi']);
-  assert.deepEqual(queryWords('https://t.me/yafffi'), ['yafffi']);
-  assert.deepEqual(queryWords('t.me/yafffi'), ['yafffi']);
-  assert.deepEqual(queryWords('ооо «экоферма»'), ['ооо', 'экоферма']);
-  assert.deepEqual(queryWords('yafffi@gmail.com'), ['yafffi@gmail.com']);
-  assert.deepEqual(queryWords('@gmail.com'), ['gmail.com']);
-  assert.deepEqual(queryWords('иванов, андрей иванов'), ['иванов', 'андрей']);
-  assert.match(indexText(['ivan.petrov@mail.ru']), /ivanpetrovmailru/);
-  assert.match(indexText(['Эко-Ферма']), /экоферма/);
-});
-
-test('опечатки: 1 ошибка от 4 букв, 2 — от 8, короткие слова и цифры — только точно', () => {
-  assert.equal(typoLimit('ян'), 0);
-  assert.equal(typoLimit('ивнов'), 1);
-  assert.equal(typoLimit('yaffi@gmail.com'), 2);
-  assert.equal(typoLimit('89001234567'), 0);
-  assert.equal(editDistance('ивнов', 'иванов', 1), 1);
-  assert.equal(editDistance('петров', 'сидоров', 1), 2);
-  // перестановка соседних букв — одна правка
-  assert.equal(editDistance('иавнов', 'иванов', 1), 1);
-  assert.equal(editDistance('экосферам', 'экоферма', 2), 2);
-});
 
 test('подпись и правило текста задачи: «Пинг» и «КП» без текста, остальные — с текстом', () => {
   assert.equal(taskTextOk('', 'пинг'), true);
@@ -48,15 +24,15 @@ test('поиск по API: слова в любом порядке, ник в с
   };
   try {
     await request('/setup', 'POST', { name: 'Admin', email: 'admin@example.test', password: 'test-password-123' });
-    const made = await request('/contacts', 'POST', { name: 'Наталья Яфизова', email: 'ivan.petrov@mail.ru' }, 201);
+    const made = await request('/contacts', 'POST', { name: 'Наталья Ясенева', email: 'ivan.petrov@mail.ru' }, 201);
     const contactId = made.id ?? made.data.id;
     const tg = await request('/custom-fields', 'POST', { entity_type: 'contact', name: 'tg', field_type: 'text' }, 201);
-    await request(`/custom-fields/${tg.id}/values/${contactId}`, 'PUT', { value: 'https://t.me/yafffi' });
+    await request(`/custom-fields/${tg.id}/values/${contactId}`, 'PUT', { value: 'https://t.me/yasenka' });
 
-    assert.deepEqual(await found('@yafffi'), { names: ['Наталья Яфизова'], fuzzy: false });
-    assert.deepEqual(await found('Яфизова Наталья'), { names: ['Наталья Яфизова'], fuzzy: false });
-    assert.deepEqual(await found('ivanpetrov'), { names: ['Наталья Яфизова'], fuzzy: false });
-    assert.deepEqual(await found('Яфизва'), { names: ['Наталья Яфизова'], fuzzy: true });
+    assert.deepEqual(await found('@yasenka'), { names: ['Наталья Ясенева'], fuzzy: false });
+    assert.deepEqual(await found('Ясенева Наталья'), { names: ['Наталья Ясенева'], fuzzy: false });
+    assert.deepEqual(await found('ivanpetrov'), { names: ['Наталья Ясенева'], fuzzy: false });
+    assert.deepEqual(await found('Ясенва'), { names: ['Наталья Ясенева'], fuzzy: true });
     assert.deepEqual(await found('Наталья Петрова'), { names: [], fuzzy: false });
     // опечатка во второй части слова через дефис («абрау дюрссо» не находил «Абрау-Дюрсо»)
     await request('/contacts', 'POST', { name: 'Абрау-Дюрсо Иван' }, 201);

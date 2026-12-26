@@ -1,50 +1,24 @@
-// Права: старые булевы помощники видимости («только свои» сделки, задачи, контакты, компании)
-// удалены — все места решают видимость через политику (server/access/policy.js: dealScopeSql, entityIdsSql, seeRecord…).
-// Прежние поля прав (users.role, *_access, permissions_json) сервер не читает и не пишет,
-// кроме переноса ещё не перенесённых сотрудников при запуске (server/access/migrate.js)
+// Прежние поля прав (users.role, *_access, permissions_json) сервер не читает и не пишет: они есть только в старой базе,
+// и знает о них один перенос при запуске (rust/crates/crm-core/src/schema/roles.rs)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { readFileSync, readdirSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { startServer } from './access-helpers.mjs';
+import { newKeyToken, sha256, keyPrefix } from './crm-kit.mjs';
 
-const root = new URL('..', import.meta.url).pathname;
-const walk = dir =>
-  readdirSync(dir).flatMap(name => {
-    const path = join(dir, name);
-    return statSync(path).isDirectory() ? walk(path) : name.endsWith('.js') ? [path] : [];
-  });
-
-test('старые помощники видимости удалены', () => {
-  const banned = ['ownDeals(', 'ownTasks(', 'ownContacts(', 'ownCompanies(', 'restrictedDeals(', 'own.deals'];
+test('прежние столбцы прав знает только подготовка базы', () => {
+  // сотрудники: запрос с прежним полем получает отказ «Права задаёт роль»
+  const REFUSES = 'auth/manage/users.rs';
   const found = [];
-  for (const file of walk(join(root, 'server'))) {
-    const text = readFileSync(file, 'utf8');
-    for (const word of banned) if (text.includes(word)) found.push(`${file.slice(root.length)}: ${word}`);
-  }
-  assert.deepEqual(found, []);
-});
-
-test('сервер не читает и не пишет прежние поля прав', () => {
-  // user.role — словом целиком (user.role_id, user.role_kind — новые поля), в том числе user?.role
-  const banned = [
-    ['legacyUserFields', /legacyUserFields/],
-    ['legacyAllowed', /legacyAllowed/],
-    ['writeLegacyColumns', /writeLegacyColumns/],
-    ['requirePermission(', /requirePermission\(/],
-    ['user.role', /\buser\??\.role\b/],
-    ['.deal_access', /\.deal_access\b/],
-    ['.task_access', /\.task_access\b/],
-    ['.contact_access', /\.contact_access\b/],
-    ['.company_access', /\.company_access\b/],
-    ['permissions_json', /permissions_json/],
-  ];
-  const found = [];
-  for (const file of walk(join(root, 'server'))) {
-    const name = file.slice(root.length);
-    if (name === 'server/access/migrate.js') continue;
-    const text = readFileSync(file, 'utf8');
-    for (const [word, re] of banned) if (re.test(text)) found.push(`${name}: ${word}`);
+  for (const crate of ['crm-core', 'crm-server']) {
+    const root = fileURLToPath(new URL(`../rust/crates/${crate}/src/`, import.meta.url));
+    for (const name of readdirSync(root, { recursive: true })) {
+      if (!name.endsWith('.rs') || name.startsWith('schema') || name === REFUSES) continue;
+      const text = readFileSync(root + name, 'utf8');
+      for (const [word] of text.matchAll(/\b(?:(?:deal|task|contact|company)_access|permissions_json)\b/g))
+        found.push(`${crate}/src/${name}: ${word}`);
+    }
   }
   assert.deepEqual(found, []);
 });
@@ -70,7 +44,7 @@ const ME_KEYS = [
   'ping_days',
   // кнопки звонков и переписки
   'comms',
-  // раздел «Диалоги»: подключён мессенджер и переписка видна (server/comms/chat-list.js)
+  // раздел «Диалоги»: подключён мессенджер и переписка видна (rust/crates/crm-core/src/comms)
   'chats',
 ].sort();
 
@@ -118,7 +92,6 @@ test('прежних столбцов прав у users нет', () => {
 });
 
 test('API v4: is_admin по роли', async () => {
-  const { newKeyToken, sha256, keyPrefix } = await import('../server/integrations/api-keys.js');
   const token = newKeyToken();
   F.db
     .prepare('INSERT INTO api_keys (name,token_hash,prefix,scopes_json,user_id) VALUES (?,?,?,?,?)')

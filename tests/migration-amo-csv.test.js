@@ -1,38 +1,32 @@
-// Переезд из выгрузки ОМА (CSV): разбор файла (server/migration/amo-csv.js) и путь через маршруты /api/migration —
+// Переезд из выгрузки ОМА (CSV): разбор файла и путь через маршруты /api/migration —
 // загрузка файла, настройки, план, перенос, повторная загрузка без копий, предел размера, права.
 // Файл tests/fixtures/amo-csv/deals.csv — вымышленный: две воронки, «Успешно реализовано» и «Закрыто и не
 // реализовано», две сделки с одним названием, телефоны с апострофом ОМА, поле в кавычках с запятой и переводом строки,
 // незнакомая колонка, строка без номера и повтор номера.
-import { test, after } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startServer } from './access-helpers.mjs';
+import { journey, migrationEnv, readJson, splitCsv, tmp, waitFor } from './migration-kit.mjs';
 
 const FIXTURE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'amo-csv', 'deals.csv');
 const CSV = fs.readFileSync(FIXTURE);
-process.env.MIGRATION_DISK_RESERVE_MB = '0';
-process.env.MIGRATION_PAUSE_MS = '1';
-const t = await startServer('migration-amo-csv');
+const MAX_BYTES = 20 * 1024 * 1024;
+const t = await startServer('migration-amo-csv', migrationEnv(null));
 const { db, owner, login, newRole, newUser } = t;
-const { migrationRunner } = await import('../server/index.js');
-const csv = await import('../server/migration/amo-csv.js');
-const { getJob } = await import('../server/migration/jobs.js');
-after(async () => {
-  migrationRunner.stop();
-  await migrationRunner.idle();
-});
-
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'amo-csv-'));
-after(() => fs.rmSync(tmp, { recursive: true, force: true }));
-const readJson = (dir, name) => JSON.parse(fs.readFileSync(path.join(dir, `${name}.json`), 'utf8'));
+const steps = journey(t);
+const uploads = () => fs.readdirSync(path.join(t.dir, 'migrations'));
 
 // ── разбор файла ──
 test('разбор: воронки, этапы, сделки с одним названием, телефоны без апострофа, примечание с запятой и переводом строки', () => {
-  const model = csv.readAmoCsv(CSV.toString('utf8'));
-  const overview = csv.csvOverview(model, 'deals.csv');
+  const dir = path.join(tmp('csv-out'), 'p1');
+  const second = path.join(tmp('csv-out'), 'p2');
+  const { overview, summaries } = splitCsv(CSV, [
+    [1, dir],
+    [2, second],
+  ]);
   assert.deepEqual(
     overview.pipelines.map(p => [p.id, p.name, p.deals]),
     [
@@ -46,9 +40,7 @@ test('разбор: воронки, этапы, сделки с одним на�
     ['Анна Тестова', 'Борис Примеров'],
   );
 
-  const dir = path.join(tmp, 'p1');
-  const summary = csv.writeCsvPipeline(model, 1, dir);
-  assert.equal(summary.leads, 4);
+  assert.equal(summaries[1].leads, 4);
   const pipeline = readJson(dir, 'pipeline');
   assert.equal(pipeline.id, 'amo-csv:продажи');
   // рабочие этапы по порядку появления, затем «успешно» и «закрыто»
@@ -108,13 +100,12 @@ test('разбор: воронки, этапы, сделки с одним на�
   );
 
   // вторая воронка: имя контакта с запятой в кавычках, «Успешно» есть, «Закрыто» заводится пустым
-  csv.writeCsvPipeline(model, 2, path.join(tmp, 'p2'));
   assert.deepEqual(
-    readJson(path.join(tmp, 'p2'), 'contacts').map(c => c.name),
+    readJson(second, 'contacts').map(c => c.name),
     ['Сидоров, Сидор'],
   );
   assert.deepEqual(
-    readJson(path.join(tmp, 'p2'), 'pipeline')._embedded.statuses.map(s => s.kind),
+    readJson(second, 'pipeline')._embedded.statuses.map(s => s.kind),
     ['active', 'won', 'lost'],
   );
 });
@@ -124,25 +115,30 @@ test('заголовки — без учёта регистра, пробело�
     ' id ;НАЗВАНИЕ СДЕЛКИ;Бюджет,₽;этап сделки;ВОРОНКА;Полное имя контакта;Телефон (Контакт);Email (контакт);Что-то своё',
     "7;Сделка А;1 000;Успешно реализовано;Опт;Ольга;'+7 (900) 000-00-09;olga@example.test;x",
   ].join('\r\n');
-  const model = csv.readAmoCsv(text);
-  const deal = model.pipelines[0].deals[0];
-  assert.equal(model.pipelines[0].name, 'Опт');
-  assert.equal(deal.lead.price, 1000);
-  assert.equal(deal.lead.status_id, 'успешно реализовано');
-  assert.equal(deal.contact.custom_fields_values[0].values[0].value, '+7 (900) 000-00-09');
-  assert.equal(deal.contact.custom_fields_values[1].values[0].value, 'olga@example.test');
-  assert.equal(deal.notes[0].text, 'Прочие поля из выгрузки ОМА\nЧто-то своё: x');
+  const dir = path.join(tmp('csv-out'), 'p1');
+  assert.equal(splitCsv(text, [[1, dir]]).overview.pipelines[0].name, 'Опт');
+  const [lead] = readJson(dir, 'leads');
+  assert.equal(lead.price, 1000);
+  assert.equal(lead.status_id, 'успешно реализовано');
+  const [contact] = readJson(dir, 'contacts');
+  assert.equal(contact.custom_fields_values[0].values[0].value, '+7 (900) 000-00-09');
+  assert.equal(contact.custom_fields_values[1].values[0].value, 'olga@example.test');
+  assert.equal(readJson(dir, 'notes').leads[0].params.text, 'Прочие поля из выгрузки ОМА\nЧто-то своё: x');
 
   // старый Excel сохраняет CSV в Windows-1251
   const cp1251 = Buffer.from(
     [0x49, 0x44, 0x3b, 0xcd, 0xe0, 0xe7, 0xe2, 0xe0, 0xed, 0xe8, 0xe5, 0x0a, 0x35, 0x3b, 0xc4, 0xe0],
     'binary',
   );
-  assert.equal(csv.decodeCsv(cp1251), 'ID;Название\n5;Да');
+  splitCsv(cp1251, [[1, dir]]);
+  assert.deepEqual(
+    readJson(dir, 'leads').map(l => [l.id, l.name]),
+    [['5', 'Да']],
+  );
 
-  assert.throws(() => csv.readAmoCsv('Название сделки;Бюджет\nА;1'), /нет колонки «ID»/);
-  assert.throws(() => csv.readAmoCsv('ID;Бюджет\n1;1'), /нет колонки «Название сделки»/);
-  assert.throws(() => csv.readAmoCsv('ID;Название сделки\n;А'), /Ни у одной строки нет номера/);
+  assert.throws(() => splitCsv('Название сделки;Бюджет\nА;1'), /нет колонки «ID»/);
+  assert.throws(() => splitCsv('ID;Бюджет\n1;1'), /нет колонки «Название сделки»/);
+  assert.throws(() => splitCsv('ID;Название сделки\n;А'), /Ни у одной строки нет номера/);
 });
 
 // ── маршруты ──
@@ -157,30 +153,15 @@ const upload = (cookie, body, name = 'deals.csv', headers = {}) =>
     },
     body,
   }).then(async r => ({ status: r.status, body: await r.json().catch(() => null) }));
-const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
-async function until(check, what, ms = 20_000) {
-  const end = Date.now() + ms;
-  while (!(await check())) {
-    if (Date.now() > end) throw new Error(`не дождались: ${what}`);
-    await wait(20);
-  }
-}
-const statusOf = id => getJob(db, id)?.status;
 async function migrate(settings) {
   const up = await upload(owner, CSV);
   assert.equal(up.status, 201, JSON.stringify(up.body));
-  const id = up.body.id;
-  assert.equal((await t.call(owner, 'PUT', '/migration/settings', settings(up.body))).status, 200);
-  assert.equal((await t.call(owner, 'POST', '/migration/plan')).status, 202);
-  await until(() => statusOf(id) !== 'exporting', 'план');
-  assert.equal(statusOf(id), 'planned', getJob(db, id).error);
-  const job = (await t.call(owner, 'GET', '/migration')).body;
-  const start = await t.call(owner, 'POST', '/migration/start');
-  assert.equal(start.status, 202, JSON.stringify(start.body));
-  await until(() => statusOf(id) !== 'loading', 'перенос');
-  assert.equal(statusOf(id), 'done', getJob(db, id).error);
-  const report = (await t.call(owner, 'GET', '/migration/report')).body;
-  return { id, up: up.body, job, report };
+  await steps.plan(settings(up.body));
+  const job = await steps.ok('GET', '');
+  await steps.start();
+  // папку задания сервер убирает сразу после отметки «готово»
+  await waitFor(() => !fs.existsSync(steps.jobDir()));
+  return { up: up.body, job, report: await steps.ok('GET', '/report') };
 }
 const allPipelines = up => ({
   pipelines: up.overview.pipelines.map(p => ({ id: p.id })),
@@ -211,11 +192,11 @@ test('права: администратор с обслуживанием — 4
   assert.equal(broken.status, 400);
   assert.match(broken.body.error, /нет колонки «ID»/);
   assert.equal(db.prepare('SELECT COUNT(*) FROM migration_jobs').pluck().get(), 0);
-  assert.deepEqual(fs.readdirSync(path.join(path.dirname(process.env.DATABASE_PATH), 'migrations')), []);
+  assert.deepEqual(uploads(), []);
 });
 
 test('файл больше 20 МБ — 413 с понятным текстом, задание не заводится', async () => {
-  const big = Buffer.alloc(csv.CSV_MAX_BYTES + 1, 0x41);
+  const big = Buffer.alloc(MAX_BYTES + 1, 0x41);
   const r = await upload(owner, big);
   assert.equal(r.status, 413);
   assert.match(r.body.error, /Файл больше 20 МБ/);
@@ -224,7 +205,7 @@ test('файл больше 20 МБ — 413 с понятным текстом, 
   let sent = 0;
   const stream = new ReadableStream({
     pull(ctrl) {
-      if (sent > csv.CSV_MAX_BYTES) return ctrl.close();
+      if (sent > MAX_BYTES) return ctrl.close();
       sent += chunk.length;
       ctrl.enqueue(chunk);
     },
@@ -238,7 +219,7 @@ test('файл больше 20 МБ — 413 с понятным текстом, 
   assert.equal(chunked.status, 413);
   assert.match((await chunked.json()).error, /Файл больше 20 МБ/);
   assert.equal(db.prepare('SELECT COUNT(*) FROM migration_jobs').pluck().get(), 0);
-  assert.deepEqual(fs.readdirSync(path.join(path.dirname(process.env.DATABASE_PATH), 'migrations')), []);
+  assert.deepEqual(uploads(), []);
 });
 
 test('файл → воронки, этапы, сделки, контакты, компании; повторная загрузка не плодит копий', async () => {
@@ -287,10 +268,7 @@ test('файл → воронки, этапы, сделки, контакты, �
   assert.equal(first.report.report.ok, true, JSON.stringify(first.report.report.pipelines.map(p => p.verify?.rows)));
   assert.equal(first.report.report.totals.deals, 6);
   // файл выгрузки стёрт вместе с папкой задания
-  assert.equal(
-    fs.existsSync(path.join(path.dirname(process.env.DATABASE_PATH), 'migrations', String(first.id))),
-    false,
-  );
+  assert.deepEqual(uploads(), []);
 
   const before = db.prepare('SELECT COUNT(*) FROM deals').pluck().get();
   const contactsBefore = db.prepare('SELECT COUNT(*) FROM contacts').pluck().get();
@@ -314,9 +292,6 @@ test('пока идёт переезд, второй файл не приним�
   const again = await upload(owner, CSV);
   assert.equal(again.status, 409);
   assert.equal((await t.call(owner, 'POST', '/migration/cancel')).status, 200);
-  assert.equal(statusOf(up.body.id), 'cancelled');
-  assert.equal(
-    fs.existsSync(path.join(path.dirname(process.env.DATABASE_PATH), 'migrations', String(up.body.id))),
-    false,
-  );
+  assert.equal(steps.job().status, 'cancelled');
+  assert.deepEqual(uploads(), []);
 });

@@ -8,7 +8,7 @@ const { admin, db } = api;
 const stageId = api.stages[0].id;
 const token = uniqueToken;
 
-// у каждой компании свой телефон: одинаковый — дубль, его база не запишет (server/duplicate-guard.js)
+// у каждой компании свой телефон: одинаковый — дубль, его база не запишет (crm-core/src/schema/duplicates.sql)
 let companies = 0;
 const companyPhone = () => `+7 000 000-${String(++companies).padStart(2, '0')}-01`;
 

@@ -1,4 +1,4 @@
-/* меню «Открыть в новой вкладке» (src/NewTabMenu.jsx): вид — общее .menu-panel из ui.css, здесь только место
+/* меню «Открыть в новой вкладке» (src/NewTabMenu.tsx): вид — общее .menu-panel из ui.css, здесь только место
    у курсора поверх окон и панелей */
 .new-tab-menu {
   position: fixed;

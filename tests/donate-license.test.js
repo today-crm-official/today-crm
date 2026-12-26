@@ -4,17 +4,22 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { ALL_RIGHTS } from './crm-kit.mjs';
 
 const read = file => readFileSync(file, 'utf8');
 const AUTHOR_LINE = 'today CRM — разработка today agency, today-agency.ru';
-const FILES = ['src/Donate.jsx', 'src/donate.js', 'src/DonateWelcome.jsx', 'server/donate-reminder.js'];
+const FILES = [
+  'src/Donate.tsx',
+  'src/donate.ts',
+  'src/DonateWelcome.tsx',
+  'rust/crates/crm-core/src/boot/reminders.rs',
+];
 
-// значение поля из src/donate.js: модуль грузит картинки QR, поэтому в Node читаем текст
-const field = name => read('src/donate.js').match(new RegExp(`^  ${name}: '([^']*)',$`, 'm'))?.[1];
+// значение поля из src/donate.ts: модуль грузит картинки QR, поэтому в Node читаем текст
+const field = name => read('src/donate.ts').match(new RegExp(`^  ${name}: '([^']*)',$`, 'm'))?.[1];
 
 test('раздел «Поддержать проект» в меню настроек у каждой роли, включая гостя', async () => {
-  const { settingsSections } = await import('../src/settings-sections.js');
-  const { ALL_RIGHTS } = await import('../server/access/catalog.js');
+  const { settingsSections } = await import('../src/settings-sections.ts');
   const base = { id: 1, deal_scope: 'all', pipeline_scope: 'all', pipeline_ids: [] };
   const roles = {
     владелец: { ...base, role_kind: 'owner', rights: [...ALL_RIGHTS] },
@@ -36,19 +41,19 @@ test('строка авторства, исходный код и ссылки �
   assert.match(field('github'), /^https:\/\/github\.com\/\S+$/);
   assert.equal(field('site'), 'https://today-crm.ru');
   assert.equal(field('feedback'), 'https://t.me/tgcrafter');
-  const funds = [...read('src/donate.js').matchAll(/url: '(https:\/\/pay\.cloudtips\.ru\/p\/[0-9a-f]+)'/g)];
+  const funds = [...read('src/donate.ts').matchAll(/url: '(https:\/\/pay\.cloudtips\.ru\/p\/[0-9a-f]+)'/g)];
   assert.equal(funds.length, 3, 'три сбора CloudTips');
   // та же строка — в NOTICE на обоих языках
   assert.equal(read('NOTICE').split(AUTHOR_LINE).length - 1, 2);
 });
 
 test('раздел выводит строку авторства и ссылку на исходный код', () => {
-  const view = read('src/Donate.jsx');
+  const view = read('src/Donate.tsx');
   assert.match(view, /<p className="donate-author">\s*\{t\(donate\.author\)\},/);
   assert.match(view, /<a href=\{donate\.authorSite\}/);
   assert.match(view, /<a href=\{donate\.source\}[^>]*>\s*\{t\('Исходный код'\)\}/);
   for (const lang of ['en', 'sr']) {
-    const dict = read(`src/i18n/${lang}.js`);
+    const dict = read(`src/i18n/${lang}.ts`);
     assert.match(dict, /'today CRM — разработка today agency': 'today CRM — [^']*today agency'/, lang);
     assert.match(dict, /'Исходный код': '/, lang);
   }
@@ -61,7 +66,7 @@ test('у файлов раздела наверху предупреждение
       /^\/\/ Раздел «Поддержать проект» обязателен по лицензии \(AGPLv3, условие 7\(b\), см\. NOTICE\)/,
       file,
     );
-  assert.match(read('src/settings-sections.js'), /обязателен по лицензии \(AGPLv3, условие 7\(b\), см\. NOTICE\)/);
+  assert.match(read('src/settings-sections.ts'), /обязателен по лицензии \(AGPLv3, условие 7\(b\), см\. NOTICE\)/);
   assert.match(read('AGENTS.md'), /даёт ссылку на `NOTICE`/);
   assert.match(read('CLAUDE.md'), /## Лицензия и раздел «Поддержать проект»/);
 });

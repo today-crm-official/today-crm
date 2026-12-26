@@ -30,30 +30,30 @@
 // Номера записей Б (компаний, контактов, сделок) — из своих диапазонов ID_BASE: обход ищет их в полях id, *_id и *_ids
 // каждого ответа JSON (проходы 1 и 7), без ложных совпадений с мелкими номерами этапов, счётчиками и номерами других
 // таблиц.
-// Утечку чинят в маршруте через политику (server/access/policy.js) или present.js, а не в этом тесте.
+// Утечку чинят в маршруте через политику (rust/crates/crm-core/src/access) или present.rs, а не в этом тесте.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { countRows, mcpRequest, mcpTool } from './access-helpers.mjs';
+import { openServer } from './api-harness.mjs';
+import { declaredRoutes, mcpCatalog, personalKey } from './crm-kit.mjs';
+import { legacyDuplicates } from './dup-legacy.mjs';
 
-const dir = mkdtempSync(join(tmpdir(), 'today-crm-canary-'));
-process.env.DATABASE_PATH = join(dir, 'crm.db');
-process.env.UPLOAD_DIR = join(dir, 'uploads');
-process.env.NODE_ENV = 'test';
 // приглашения гостей: гостя проходов 5–6 заводит настоящая ссылка
-process.env.TODAY_CRM_GUESTS = '1';
-const { app, db } = await import('../server/index.js');
-const { declaredRoutes } = await import('../server/access/route-access.js');
-const { leadScopeSql } = await import('../server/access/policy.js');
-const { TOOLS, SERVER_ONLY } = await import('../server/mcp/tools.js');
+const { db, base: apiBase, close } = await openServer('canary', { TODAY_CRM_GUESTS: '1' });
+const base = apiBase.replace(/\/api$/, '');
+const TOOLS = mcpCatalog().map(tool => ({ ...tool, name: tool.schema.name }));
+const SERVER_ONLY = [
+  'import_preview',
+  'import_apply',
+  'import_help',
+  'copy_pipeline',
+  'copy_leads',
+  'list_communications',
+];
 // инструменты, которые обходит эта канарейка (загрузка и копирование — SERVER_ONLY — проверяются отдельно; звонки
 // и переписка list_communications, тоже SERVER_ONLY, — здесь: это чтение чужих записей по номеру и за период)
 const SWEPT_SERVER_ONLY = ['list_communications'];
 const CANARY_TOOLS = TOOLS.filter(t => !SERVER_ONLY.includes(t.name) || SWEPT_SERVER_ONLY.includes(t.name));
-const { bindToolRights } = await import('../server/routes/mcp.js');
-const { countRows, mcpRequest, mcpTool } = await import('./access-helpers.mjs');
-const { legacyDuplicates } = await import('./dup-legacy.mjs');
 
 const MARK = 'КАНАРЕЙКА-7f3';
 const PHONE = '+7 999 000-77-33';
@@ -130,7 +130,7 @@ const foundIn = (text, needles) => {
   return needles.filter(needle => lower.includes(needle.toLocaleLowerCase('ru-RU')));
 };
 
-let server, base, F;
+let F;
 // кто спрашивает: строка — кука сессии; { cookie } — тоже; { bearer } — личный ключ (заголовок Authorization)
 const authOf = who => {
   if (!who) return {};
@@ -681,17 +681,11 @@ async function guestBy(rights, pipelineIds) {
 }
 
 before(async () => {
-  server = app.listen(0, '127.0.0.1');
-  await new Promise(resolve => server.once('listening', resolve));
-  base = `http://127.0.0.1:${server.address().port}`;
   F = await buildFixture();
   F.guestSet = await buildGuestFixture();
   foreignIds = foreignIdsNow();
 });
-after(() => {
-  server?.close();
-  rmSync(dir, { recursive: true, force: true });
-});
+after(close);
 
 // --- обход ---
 const today = new Date().toISOString().slice(0, 10);
@@ -870,7 +864,7 @@ function foreignPipesIn(json, { pipes, stages }, found = new Set()) {
 // Б в полях ответа, statuses — ответы. who — кука или { bearer }: с ключом в обход входят и GET /api/v4, /api/v1
 async function sweepFor(who, needles, { extra, pipelineId }) {
   const byKey = typeof who === 'object' && !!who?.bearer;
-  const routes = declaredRoutes(app).filter(
+  const routes = declaredRoutes().filter(
     r => (r.method === 'GET' || r.method === 'ALL') && r.access.type !== 'open' && (byKey || r.access.type !== 'key'),
   );
   const urls = [...new Set([...routes.map(r => fill(r.path)), ...extra])];
@@ -1098,7 +1092,7 @@ test('назначенные воронки: видна только назна�
   const { pipelineId, p1, pipeSet, owner } = F;
   const viewer = await person({
     name: 'Канарейка: назначенные воронки',
-    rights: MANAGER_RIGHTS,
+    rights: [...MANAGER_RIGHTS, 'api.personal'],
     deal_scope: 'all',
     pipeline_scope: 'assigned',
   });
@@ -1147,14 +1141,19 @@ test('назначенные воронки: видна только назна�
     [p1],
     'в /api/pipelines только назначенная воронка',
   );
-  // заявки по одному условию политики, без отбора по воронке: под входом «Входящие» всех воронок недоступны
-  // (pipeline_id=any — только API v4), поэтому ветку, где ждущую заявку чужой воронки скрывает лишь leadScopeSql,
-  // проверяем прямо — тем же расчётом доступа, что у внутреннего запроса сервера ({ user: { id } })
-  const leadsSeenBy = userId => {
-    const { sql, params } = leadScopeSql({ user: { id: userId } }, 'l');
-    return db.prepare(`SELECT l.title FROM inbox_leads l WHERE ${sql} ORDER BY l.id`).pluck().all(params);
+  // заявки всех воронок разом отдаёт только API v4: там ждущую заявку чужой воронки скрывает одно условие видимости
+  const leadsSeenBy = async userId => {
+    const r = await api(null, 'GET', '/api/v4/leads/unsorted?filter[state]=all&limit=250', undefined, {
+      ...personalKey(db, userId),
+    });
+    assert.equal(r.status, 200, r.text.slice(0, 200));
+    const ids = r.json._embedded.unsorted.map(lead => lead.id);
+    return db
+      .prepare('SELECT title FROM inbox_leads WHERE id IN (SELECT value FROM json_each(?)) ORDER BY id')
+      .pluck()
+      .all(JSON.stringify(ids));
   };
-  const seenLeads = leadsSeenBy(viewer.user.id);
+  const seenLeads = await leadsSeenBy(viewer.user.id);
   assert.deepEqual(
     seenLeads,
     db.prepare('SELECT title FROM inbox_leads WHERE pipeline_id=? ORDER BY id').pluck().all(p1),
@@ -1167,7 +1166,7 @@ test('назначенные воронки: видна только назна�
     'ждущая заявка и заявки Б канареечной воронки не видны',
   );
   const ownerId = db.prepare("SELECT id FROM users WHERE email='admin@example.test'").pluck().get();
-  assert.ok(leadsSeenBy(ownerId).includes(`Заявка ${PENDING_MARK}`), 'владелец видит ждущую заявку (контроль)');
+  assert.ok((await leadsSeenBy(ownerId)).includes(`Заявка ${PENDING_MARK}`), 'владелец видит ждущую заявку (контроль)');
   // контроль ждущей заявки: тому, кому канареечная воронка видна, она находится во «Входящих» и в «Моём дне»
   for (const url of [`/api/inbox?pipeline_id=${pipelineId}&state=all`, `/api/reports/day?pipeline_ids=${pipelineId}`]) {
     const r = await api(owner, 'GET', url);
@@ -1561,7 +1560,7 @@ test('ключ MCP менеджера: ни следа чужого', async () =
   assert.deepEqual(wrongStatuses(result, extra), [], 'дополнительные запросы по ключу отвечают не 2xx');
   assert.ok(result.token, 'отчёт с разбивкой по ключу отдал жетон для /api/report-rows');
   // обход прошёл и маршруты ключа: все GET /api/v4 и /api/v1
-  const keyRoutes = declaredRoutes(app).filter(r => r.method === 'GET' && r.access.type === 'key');
+  const keyRoutes = declaredRoutes().filter(r => r.method === 'GET' && r.access.type === 'key');
   assert.ok(keyRoutes.length >= 40, `маршрутов API v4 и v1: ${keyRoutes.length}`);
   const notSwept = keyRoutes.map(r => fill(r.path)).filter(url => !(url in result.statuses));
   assert.deepEqual(notSwept, [], 'маршруты API v4 и v1 вне обхода');
@@ -1872,7 +1871,7 @@ const mcpUrl = () => base + '/api/mcp';
 const mcp = (who, name, args) => mcpTool(mcpUrl(), authOf(who), name, args);
 const mcpToolNames = async who => (await mcpRequest(mcpUrl(), authOf(who), 'tools/list', {})).tools.map(t => t.name);
 // права каждого инструмента — из объявлений его маршрутов, как у сервера
-const TOOL_RIGHTS = bindToolRights(app, TOOLS);
+const TOOL_RIGHTS = new Map(TOOLS.map(tool => [tool.name, tool]));
 // инструменты, которые tools/list показывает роли с правами rights: все права маршрутов инструмента есть у роли
 const toolsFor = rights =>
   TOOLS.filter(t => TOOL_RIGHTS.get(t.name).rights.every(code => rights.includes(code))).map(t => t.name);

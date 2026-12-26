@@ -1,18 +1,21 @@
 // Коннектор Telegram для своей установки CRM (connectors/telegram/serve.mjs, compose.telegram.yaml) и то, как CRM
-// передаёт ему страницу подключения (server/telegram-connector.js). Мост и страница те же, что в облаке: их правила
+// передаёт ему страницу подключения (rust/crates/crm-server/src/telegram.rs). Мост и страница те же, что в облаке: их правила
 // проверяют tests/cloud-telegram-*.test.js, здесь — только то, чем своя установка отличается.
-import { test } from 'node:test';
+import { test } from './cloud-telegram-test.js';
 import assert from 'node:assert/strict';
-import Database from 'better-sqlite3';
-import express from 'express';
+import Database from '../scripts/lib/sqlite.mjs';
 import { once } from 'node:events';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { SLOT, loadKey, settings, single } from '../connectors/telegram/serve.mjs';
-import { connectorBase, connectorHooks, registerTelegramConnector } from '../server/telegram-connector.js';
+import { loadTelegram } from '../connectors/telegram/runtime.mjs';
+import { ADMIN_LOGIN, openServer, startApi } from './api-harness.mjs';
+import { enter, listen as service, withServer } from './comms-kit.mjs';
+import { threadKey } from './crm-kit.mjs';
+
+const { SLOT, loadKey, settings, single } = await loadTelegram('serve');
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const cookie = 'c'.repeat(64);
@@ -128,26 +131,19 @@ test('коннектор: страница подключения одной CRM
   assert.equal(SLOT.name, 'crm');
 });
 
-test('CRM: /telegram/ передаётся коннектору — только своя запись, одна кука сессии, предел тела', async t => {
-  assert.equal(connectorBase(''), null);
-  assert.throws(() => connectorBase('http://telegram:3087/telegram'));
-  assert.throws(() => connectorBase('https://telegram:3087'));
-  assert.equal(registerTelegramConnector(express(), { base: null }), false, 'без адреса коннектора маршрута нет');
-
+test('CRM: /telegram/ передаётся коннектору — только своя запись, одна кука сессии, предел тела', async () => {
   const seen = [];
-  let down = false;
-  const request = async (url, options) => {
-    if (down) throw Error('connect ECONNREFUSED');
-    seen.push({ url, ...options, body: options.body?.toString() });
-    if (options.method === 'POST')
-      return new Response(null, { status: 303, headers: { location: 'https://evil.example/' } });
-    return Response.json({ bot: {} }, { headers: { 'x-secret': 'no' } });
-  };
-  const app = express();
-  registerTelegramConnector(app, { base: 'http://telegram:3087', request });
-  const { server, url } = await listen(app);
-  t.after(() => server.close());
-  const host = new URL(url).host;
+  const port = await service(async (req, res) => {
+    const parts = [];
+    for await (const part of req) parts.push(part);
+    // коннектор упал, не ответив
+    if (req.headers['x-telegram-view'] === 'down') return req.socket.destroy();
+    seen.push({ url: req.url, method: req.method, headers: req.headers, body: Buffer.concat(parts).toString() });
+    if (req.method === 'POST') return res.writeHead(303, { location: 'https://evil.example/' }).end();
+    res.writeHead(200, { 'content-type': 'application/json', 'x-secret': 'no' }).end('{"bot":{}}');
+  });
+  const { base } = await openServer('telegram-page', { TODAY_CRM_TELEGRAM_URL: 'http://127.0.0.1:' + port });
+  const url = new URL(base).origin;
 
   const read = await fetch(url + '/telegram/', {
     headers: {
@@ -159,8 +155,10 @@ test('CRM: /telegram/ передаётся коннектору — только
   assert.equal(read.status, 200);
   assert.deepEqual(await read.json(), { bot: {} });
   assert.equal(read.headers.get('x-secret'), null);
-  assert.equal(seen[0].url, 'http://telegram:3087/telegram/crm/');
-  assert.deepEqual(seen[0].headers, { cookie: 'today_session=' + cookie, 'x-telegram-view': 'settings' });
+  assert.equal(seen[0].url, '/telegram/crm/');
+  const { host, ...sent } = seen[0].headers;
+  assert.equal(host, '127.0.0.1:' + port);
+  assert.deepEqual(sent, { cookie: 'today_session=' + cookie, 'x-telegram-view': 'settings' });
 
   const form = { 'content-type': 'application/x-www-form-urlencoded', cookie: 'today_session=' + cookie };
   // чужая страница не пишет
@@ -177,7 +175,7 @@ test('CRM: /telegram/ передаётся коннектору — только
   const own = await fetch(url + '/telegram/', {
     method: 'POST',
     redirect: 'manual',
-    headers: { ...form, origin: 'http://' + host },
+    headers: { ...form, origin: url },
     body: 'action=cancel',
   });
   assert.equal(own.status, 303);
@@ -187,43 +185,79 @@ test('CRM: /telegram/ передаётся коннектору — только
   // больше 16 КБ — 413, коннектору не уходит
   const big = await fetch(url + '/telegram/', {
     method: 'POST',
-    headers: { ...form, origin: 'http://' + host },
+    headers: { ...form, origin: url },
     body: 'action=cancel&x=' + 'a'.repeat(20000),
   });
   assert.equal(big.status, 413);
   assert.equal(seen.length, 2);
   assert.equal((await fetch(url + '/telegram/', { method: 'PUT' })).status, 405);
   assert.equal((await fetch(url + '/telegram', { redirect: 'manual' })).headers.get('location'), '/telegram/');
-  down = true;
-  const gone = await fetch(url + '/telegram/', { headers: { 'X-Telegram-View': 'settings' } });
+  const gone = await fetch(url + '/telegram/', { headers: { 'X-Telegram-View': 'down' } });
   assert.equal(gone.status, 502);
-});
-
-test('CRM: события коннектору — облако edge, своя установка — адрес из TODAY_CRM_TELEGRAM_HOOKS', t => {
-  const before = process.env.TODAY_CRM_TELEGRAM_HOOKS;
-  t.after(() => {
-    if (before === undefined) delete process.env.TODAY_CRM_TELEGRAM_HOOKS;
-    else process.env.TODAY_CRM_TELEGRAM_HOOKS = before;
+  // без адреса коннектора маршрута нет
+  await withServer({ TODAY_CRM_TELEGRAM_URL: undefined }, async plain => {
+    const page = await fetch(new URL(plain).origin + '/telegram/', { headers: { 'X-Telegram-View': 'settings' } });
+    assert.notEqual(page.status, 502);
+    assert.equal(seen.length, 2);
   });
-  delete process.env.TODAY_CRM_TELEGRAM_HOOKS;
-  assert.equal(connectorHooks(), 'http://edge:3088');
-  process.env.TODAY_CRM_TELEGRAM_HOOKS = 'http://telegram:3088';
-  assert.equal(connectorHooks(), 'http://telegram:3088');
 });
 
-test('своя установка: коннектор в образе CRM, включается compose.telegram.yaml, VPN держит его сеть', t => {
+test('CRM: события коннектору — облако edge, своя установка — адрес из TODAY_CRM_TELEGRAM_HOOKS', async () => {
+  const api = await startApi('telegram-hooks', { TODAY_CRM_TELEGRAM_PORTAL: '1' });
+  const { db, stages } = api;
+  const insert = (sql, ...params) => Number(db.prepare(sql).run(...params).lastInsertRowid);
+  const deal = insert("INSERT INTO deals (name,stage_id) VALUES ('Сделка',?)", stages[0].id);
+  // сообщение прочитано в окне чата: мост на адресе hooks узнаёт об этом событием telegram.read
+  let number = 0;
+  const readBy = async (client, hooks) => {
+    const hook = insert(
+      "INSERT INTO webhook_endpoints (name,url,secret,events_json) VALUES ('Мост',?,'s','[]')",
+      hooks + '/send/12345678-1234-1234-1234-1234567890ab',
+    );
+    const link = insert(
+      `INSERT INTO integration_links (name,kind,channels_json,webhook_endpoint_id)
+        VALUES ('Telegram','messaging','["tg_personal"]',?)`,
+      hook,
+    );
+    const thread = threadKey(db, link, 'tg_personal', 'tg@25.7');
+    const through_id = insert(
+      `INSERT INTO deal_communications (deal_id,kind,direction,body,source,integration_id,channel,peer,conv_key,external_id)
+        VALUES (?,'message','incoming','Привет','integration',?,'tg_personal','tg@25.7',?,?)`,
+      deal,
+      link,
+      thread,
+      'tg@25.7:' + ++number,
+    );
+    await client('/deals/' + deal + '/conversations/' + thread + '/seen', 'POST', { through_id });
+    return db.prepare('SELECT COUNT(*) FROM webhook_deliveries WHERE endpoint_id=?').pluck().get(hook);
+  };
+  const cloud = 'http://edge:3088';
+  const own = 'http://telegram:3088';
+  const admin = await enter(api.base, ADMIN_LOGIN);
+  assert.deepEqual([await readBy(admin, cloud), await readBy(admin, own)], [1, 0]);
+  await withServer({ TODAY_CRM_TELEGRAM_HOOKS: own }, async base => {
+    const client = await enter(base, ADMIN_LOGIN);
+    assert.deepEqual([await readBy(client, cloud), await readBy(client, own)], [0, 1]);
+  });
+});
+
+test('своя установка: коннектор работает из образа CRM, включается compose.telegram.yaml, VPN держит его сеть', t => {
   const dockerfile = readFileSync(join(root, 'Dockerfile'), 'utf8');
-  assert.match(dockerfile, /npm ci --prefix connectors\/telegram --omit=dev --ignore-scripts/);
+  assert.match(dockerfile, /npm prune --prefix connectors\/telegram --omit=dev --ignore-scripts/);
   assert.match(dockerfile, /COPY --chown=node:node connectors\/telegram\/\*\.mjs/);
   assert.match(dockerfile, /\/app\/telegram-data/);
-  if (spawnSync('docker', ['compose', 'version']).status !== 0) return t.skip('Нужен Docker Compose');
-  const config = (...files) =>
+  if (spawnSync('docker', ['compose', 'version'], { timeout: 5000, killSignal: 'SIGKILL' }).status !== 0)
+    return t.skip('Нужен Docker Compose');
+  const configure = (env, ...files) =>
     JSON.parse(
       execFileSync('docker', ['compose', ...files.flatMap(f => ['-f', f]), 'config', '--format', 'json'], {
         cwd: root,
-        env: { ...process.env, TODAY_CRM_WEBHOOK_ALLOWED_HOSTS: 'n8n' },
+        timeout: 5000,
+        killSignal: 'SIGKILL',
+        env: { ...process.env, TODAY_CRM_WEBHOOK_ALLOWED_HOSTS: 'n8n', ...env },
       }),
     ).services;
+  const config = (...files) => configure({}, ...files);
   const plain = config('compose.yaml');
   assert.ok(!plain.telegram, 'без файла коннектора его нет');
   const on = config('compose.yaml', 'compose.telegram.yaml');
@@ -233,7 +267,21 @@ test('своя установка: коннектор в образе CRM, вк�
   assert.equal(crm.TODAY_CRM_TELEGRAM_HOOKS, 'http://telegram:3088');
   assert.equal(crm.TODAY_CRM_WEBHOOK_ALLOWED_HOSTS, 'telegram,n8n', 'свой список хостов сохраняется');
   const connector = on.telegram;
-  assert.equal(connector.image, on['today-crm'].image, 'тот же образ: обновлятор перезапускает их вместе');
+  assert.equal(connector.image, on['today-crm'].image, 'один образ: обновлятор перезапускает их вместе');
+  assert.ok(!on['today-crm'].build, 'на сервере ничего не собирается');
+  const files = ['compose.yaml', 'compose.git-updates.yaml', 'compose.telegram.yaml'];
+  const git = configure({ TODAY_CRM_DIR: '/opt/today-crm' }, ...files);
+  assert.match(git['today-crm'].build.context, /deploy\/image\/release$/, '«сборка» только скачивает образ');
+  assert.equal(git['today-crm'].build.args.RELEASE_IMAGE, git['today-crm'].image);
+  assert.equal(git.telegram.image, git['today-crm'].image);
+  const own = configure(
+    { TODAY_CRM_IMAGE: 'today-crm:local' },
+    'compose.yaml',
+    'compose.telegram.yaml',
+    'compose.build.yaml',
+  );
+  assert.equal(own['today-crm'].build.target, 'bundle', 'из исходников собирается образ с коннектором');
+  assert.deepEqual([own['today-crm'].image, own.telegram.image], ['today-crm:local', 'today-crm:local']);
   assert.deepEqual(connector.command, ['node', 'connectors/telegram/serve.mjs']);
   assert.ok(connector.read_only);
   assert.deepEqual(connector.cap_drop, ['ALL']);

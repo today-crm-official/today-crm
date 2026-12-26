@@ -1,4 +1,4 @@
-/* Окно «Такой контакт уже есть» (src/DuplicateDialog.jsx). Окно — .entity-field-dialog (src/style.css), кнопки,
+/* Окно «Такой контакт уже есть» (src/DuplicateDialog.tsx). Окно — .entity-field-dialog (src/style.css), кнопки,
    галочка и поля — .btn, .check, .modal-pick; здесь только раскладка. Окно встаёт поверх формы, из которой пришло:
    панели формы и быстрой сделки лежат ниже (50 и 90). */
 .dupe-ask-backdrop {

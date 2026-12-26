@@ -81,10 +81,12 @@ test('задачи: «Объект» — ссылка, правая кнопка
   const name = uniqueName('Во вкладке');
   const deal = await api.createDeal(name, stage.id);
   const title = uniqueName('Позвонить во вкладке');
+  // полдень, а не «через час»: поздно вечером событие уходит вниз календаря (после 23:00 — на завтра), и прокрутка к нему
+  // закрывает меню
   const task = await api.post('/api/tasks', {
     title,
     deal_id: deal.id,
-    due_at: new Date(Date.now() + 3600_000).toISOString(),
+    due_at: new Date(new Date().setHours(12, 0, 0, 0)).toISOString(),
   });
   await page.goto('/tasks');
   await page.getByLabel('Поиск и фильтр').fill(title);

@@ -1,4 +1,4 @@
-/* today CRM: раздел «Диалоги» (src/DialogsPage.jsx) — список разговоров, чат и карточка клиента в три колонки */
+/* today CRM: раздел «Диалоги» (src/DialogsPage.tsx) — список разговоров, чат и карточка клиента в три колонки */
 .dialogs-page {
   display: grid;
   grid-template-columns: minmax(260px, 340px) minmax(0, 1fr) minmax(240px, 300px);

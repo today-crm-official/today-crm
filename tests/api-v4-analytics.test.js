@@ -1,23 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { isWorkingTime, workingMs, workingSeconds } from '../server/work-time.js';
 import { cookieClient, openServer } from './api-harness.mjs';
-
-const HOURS = { work_days: [1, 2, 3, 4, 5], work_start: '10:00', work_end: '19:00' };
-const msk = text => Date.parse(text + '+03:00');
-
-test('рабочее время: только будни с 10 до 19 по Москве', () => {
-  // пятница 18:00 → понедельник 11:00: час в пятницу и час в понедельник
-  assert.equal(workingMs(msk('2026-11-20T18:00:00'), msk('2026-11-23T11:00:00'), HOURS), 2 * 3600000);
-  // ночь и выходные целиком — ноль
-  assert.equal(workingMs(msk('2026-11-21T09:00:00'), msk('2026-11-22T23:00:00'), HOURS), 0);
-  // внутри одного рабочего дня
-  assert.equal(workingSeconds(msk('2026-11-23T12:00:00') / 1000, msk('2026-11-23T12:30:00') / 1000, HOURS), 1800);
-  assert.equal(workingMs(5, 1, HOURS), 0);
-  assert.equal(isWorkingTime(msk('2026-11-23T10:00:00'), HOURS), true);
-  assert.equal(isWorkingTime(msk('2026-11-23T19:00:00'), HOURS), false);
-  assert.equal(isWorkingTime(msk('2026-11-22T12:00:00'), HOURS), false);
-});
 
 test('история полей сделки, события API v4, отчёты и скорость реакции через API', async () => {
   const { db, base, close } = await openServer('analytics');
@@ -141,7 +124,7 @@ test('история полей сделки, события API v4, отчёт�
 
     // время на этапах: рабочие часы, выходы с этапа, фильтр по ответственному
     const times = await get(`/v4/today/stage_times?pipeline_id=${pipeline.id}`);
-    assert.deepEqual(times.work_hours, HOURS);
+    assert.deepEqual(times.work_hours, { work_days: [1, 2, 3, 4, 5], work_start: '10:00', work_end: '19:00' });
     const first = times._embedded.stages.find(x => x.status_id === stages[0].id);
     assert.equal(first.exits.forward, 1);
     assert.equal(first.forward_pct, 100);

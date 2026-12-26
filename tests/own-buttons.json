@@ -1,6 +1,6 @@
 [
   "src/attachments.css: .image-lightbox-bar button",
-  "src/custom-fields.css: .custom-editor button",
+  "src/custom-fields.css: .custom-editor > button",
   "src/date-time-picker.css: .date-popover-head button",
   "src/date-time-picker.css: .date-popover-foot button",
   "src/date-time-picker.css: .time-popover-minutes button",

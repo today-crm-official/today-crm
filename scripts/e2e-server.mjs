@@ -2,12 +2,14 @@
 // today CRM: сервер для автотестов интерфейса (Playwright). Каждый запуск — свежая демо-база во временной папке
 // и тестовый администратор с известным паролем. Только вымышленные данные.
 //   node scripts/e2e-server.mjs <порт>
+// Сервер — собранная программа CRM (cargo build --release -p crm-server) или своя: TODAY_CRM_SERVER=<путь>
 import { spawnSync } from 'node:child_process';
 import { randomBytes, scryptSync } from 'node:crypto';
 import { mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { E2E_THEME_USER, E2E_USER } from './e2e-user.mjs';
 import { e2eDbPath, e2eFolder } from './e2e-paths.mjs';
+import { openCrm, startCrm } from './lib/crm.mjs';
 
 const port = Number(process.argv[2]) || 3201;
 const folder = e2eFolder(port);
@@ -22,11 +24,7 @@ if (seeded.status !== 0) {
   process.exit(1);
 }
 
-Object.assign(process.env, {
-  DATABASE_PATH: dbPath,
-  UPLOAD_DIR: join(folder, 'uploads'),
-  PORT: String(port),
-  HOST: '127.0.0.1',
+const env = {
   NODE_ENV: 'production',
   // тесты нарочно шлют сотни запросов подряд одной сессией (110 правок сделки): предел частоты включён, но с запасом
   RATE_LIMIT_RPS: '500',
@@ -36,8 +34,11 @@ Object.assign(process.env, {
   COMMS_RATE_RPS: '500',
   // e2e/bridge-example.spec.js: CRM доставляет вебхуки мостику-процессу на 127.0.0.1; только в этом тестовом сервере
   TODAY_CRM_WEBHOOK_ALLOWED_HOSTS: '127.0.0.1',
-});
-const { db } = await import('../server/index.js');
+  // место на диске — от лимита компании 1 ГБ, а не от диска машины: на почти полном Маке CRM показывала «Диск сервера занят
+  // на 98%», открывала настройки на «Уведомлениях», и три теста не находили «Аккаунт»
+  TODAY_CRM_COMPANY_DISK: '1',
+};
+const db = openCrm(dbPath);
 const salt = randomBytes(16).toString('hex');
 const addAdmin = (name, user) =>
   db
@@ -47,3 +48,9 @@ const addAdmin = (name, user) =>
     .run(name, user.email, `${salt}:${scryptSync(user.password, salt, 64).toString('hex')}`);
 addAdmin('Тест Автотестов', E2E_USER);
 addAdmin('Тест Тем', E2E_THEME_USER);
+
+db.close();
+
+const crm = await startCrm({ database: dbPath, uploads: join(folder, 'uploads'), port, env });
+for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => crm.child.kill(signal));
+process.exitCode = (await crm.exited) ?? 1;

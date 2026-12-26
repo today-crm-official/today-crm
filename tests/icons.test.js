@@ -1,20 +1,17 @@
 import { test } from 'node:test';
+import { browserFiles, browserSource } from './browser-source.js';
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync, statSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { readFileSync } from 'node:fs';
+import { relative } from 'node:path';
 
 const root = new URL('..', import.meta.url).pathname;
-const walk = dir =>
-  readdirSync(dir).flatMap(name => {
-    const path = join(dir, name);
-    if (statSync(path).isDirectory()) return walk(path);
-    return /\.(jsx?|mjs)$/.test(name) ? [path] : [];
-  });
-const files = walk(join(root, 'src')).filter(file => !file.endsWith('/icons.jsx'));
-const icons = readFileSync(join(root, 'src/icons.jsx'), 'utf8');
+const settingsFile = browserSource('SettingsPage');
+const iconsFile = browserSource('icons');
+const files = browserFiles.filter(file => file !== iconsFile);
+const icons = readFileSync(iconsFile, 'utf8');
 const drawn = [...icons.matchAll(/^export const (\w+) = icon\(/gm)].map(m => m[1]);
 const imports = file =>
-  [...readFileSync(file, 'utf8').matchAll(/import\s*\{([^}]*)\}\s*from\s*'\.\/icons\.jsx'/gs)].flatMap(m =>
+  [...readFileSync(file, 'utf8').matchAll(/import\s*\{([^}]*)\}\s*from\s*'\.\/icons\.[jt]sx?'/gs)].flatMap(m =>
     m[1]
       .split(',')
       .map(s => s.trim())
@@ -34,7 +31,7 @@ test('значки только свои: lucide-react нет, всё нужно
     }
   }
   assert.deepEqual(stock, [], 'стоковые значки lucide-react:\n' + stock.join('\n'));
-  assert.deepEqual(missing, [], 'значка нет в src/icons.jsx:\n' + missing.join('\n'));
+  assert.deepEqual(missing, [], 'значка нет в модуле src/icons:\n' + missing.join('\n'));
   assert.deepEqual(
     drawn.filter(icon => !used.has(icon)),
     [],
@@ -52,7 +49,7 @@ test('размер значка — только шкалой, толщина л
       const attrs = m[2];
       const size = /\ssize=(?:"([^"]*)"|\{([^}]*)\})/.exec(attrs);
       // каталог значков (/settings#icons) перебирает шкалу ICON_SIZES сам
-      const catalog = relative(root, file) === 'src/SettingsPage.jsx' && size?.[2] === 'size';
+      const catalog = file === settingsFile && size?.[2] === 'size';
       if (!catalog && (!size || !['xs', 'sm', 'md', 'lg', 'xl'].includes(size[1]) || /strokeWidth/.test(attrs)))
         bad.push(`${relative(root, file)}: ${m[0].replace(/\s+/g, ' ').slice(0, 90)}`);
     }

@@ -1,4 +1,4 @@
-/* «Пригласить гостя» и список «Приглашения» (src/InviteDialog.jsx, src/InviteList.jsx). Окно — готовое
+/* «Пригласить гостя» и список «Приглашения» (src/InviteDialog.tsx, src/InviteList.tsx). Окно — готовое
    .entity-field-dialog (src/style.css), кнопки, группа кнопок и поля — .btn, .btn-group, .field (src/ui.css);
    здесь только раскладка */
 .invite-dialog {

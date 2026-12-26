@@ -5,15 +5,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { ADMIN_LOGIN, startApi, uniq } from './api-harness.mjs';
-import { keyPrefix, newKeyToken, sha256 } from '../server/integrations/api-keys.js';
+import { withServer } from './comms-kit.mjs';
+import { keyPrefix, newKeyToken, sha256 } from './crm-kit.mjs';
 
 const api = await startApi('comms-api');
 const { db, admin, owner, stages } = api;
 const activeStage = stages.find(stage => stage.kind === 'active');
 
 // запрос по ключу: статус проверяется, ответ — JSON
-async function send(token, path, { method = 'POST', body, status = 200, raw } = {}) {
-  const reply = await admin.raw(path, {
+async function send(token, path, { method = 'POST', body, status = 200, raw, base } = {}) {
+  const reply = await (base ? (to, init) => fetch(base + to, init) : admin.raw)(path, {
     method,
     headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
     body: raw ?? (body === undefined ? undefined : JSON.stringify(body)),
@@ -286,9 +287,10 @@ test('адреса записи и вложений: список вебхуко
   const files = await newLink({ kind: 'messaging', channels: ['whatsapp'] });
   const { phone } = contactWithDeal();
   const local = 'http://127.0.0.1:9/a.mp3';
-  const attempt = status => [
-    send(link.token, '/v1/calls', { status, body: call(link, { from: phone, recording_url: local }) }),
+  const attempt = (base, status) => [
+    send(link.token, '/v1/calls', { base, status, body: call(link, { from: phone, recording_url: local }) }),
     send(files.token, '/v1/messages', {
+      base,
       status,
       body: {
         external_id: uniq('m').replace(' ', '-'),
@@ -299,24 +301,10 @@ test('адреса записи и вложений: список вебхуко
       },
     }),
   ];
-  const saved = { ...process.env };
-  try {
-    process.env.TODAY_CRM_ALLOW_LOCAL_WEBHOOKS = '1';
-    process.env.TODAY_CRM_WEBHOOK_ALLOWED_HOSTS = '127.0.0.1';
-    await Promise.all(attempt(400));
-    delete process.env.TODAY_CRM_ALLOW_LOCAL_WEBHOOKS;
-    delete process.env.TODAY_CRM_WEBHOOK_ALLOWED_HOSTS;
-    process.env.TODAY_CRM_COMMS_MEDIA_ALLOWED_HOSTS = '127.0.0.1';
-    await Promise.all(attempt(201));
-  } finally {
-    for (const key of [
-      'TODAY_CRM_ALLOW_LOCAL_WEBHOOKS',
-      'TODAY_CRM_WEBHOOK_ALLOWED_HOSTS',
-      'TODAY_CRM_COMMS_MEDIA_ALLOWED_HOSTS',
-    ])
-      if (saved[key] === undefined) delete process.env[key];
-      else process.env[key] = saved[key];
-  }
+  await withServer({ TODAY_CRM_ALLOW_LOCAL_WEBHOOKS: '1', TODAY_CRM_WEBHOOK_ALLOWED_HOSTS: '127.0.0.1' }, base =>
+    Promise.all(attempt(base, 400)),
+  );
+  await withServer({ TODAY_CRM_COMMS_MEDIA_ALLOWED_HOSTS: '127.0.0.1' }, base => Promise.all(attempt(base, 201)));
 });
 
 test('сообщение: канал не из channels_json подключения → 400; email — пока нет (400)', async () => {
@@ -579,10 +567,10 @@ test('PATCH external_id: номер сервиса у сообщения из CR
   assert.equal(row(foreign).external_id, 'wa-crm-1');
   // пустой PATCH — 400
   await patch({}, 400);
-  // номер заняла строка, которую проверка не увидела (здесь её кладёт временный триггер прямо перед записью номера):
+  // номер заняла строка, которую проверка не увидела (здесь её кладёт триггер прямо перед записью номера):
   // уникальный индекс — тот же 409, без 500
   const raced = sentFromCrm(link.id, dealId);
-  db.exec(`CREATE TEMP TRIGGER race_external BEFORE UPDATE OF external_id ON deal_communications
+  db.exec(`CREATE TRIGGER race_external BEFORE UPDATE OF external_id ON deal_communications
     WHEN NEW.external_id='wa-race' BEGIN
       UPDATE deal_communications SET external_id='wa-race' WHERE id=${second};
     END`);

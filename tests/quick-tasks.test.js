@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 process.env.TZ = 'Europe/Moscow';
-const { addWorkdays, blockMoveOptions, nextMonday, rescheduleOptions } = await import('../src/quick-tasks.js');
+const { addWorkdays, blockMoveOptions, nextMonday, rescheduleOptions } = await import('../src/quick-tasks.ts');
 const day = d =>
   `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`;
 

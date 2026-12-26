@@ -20,10 +20,12 @@
 ## Сборка и запуск
 
 ```bash
-docker build --build-arg VITE_PUBLIC_DEMO=1 -t today-crm:demo .
+docker build --target demo --build-arg VITE_PUBLIC_DEMO=1 -t today-crm:demo .
 docker run -d --read-only --tmpfs /tmp -p 127.0.0.1:3110:3001 \
-  -e DEMO_DIR=/tmp -e DEMO_PORT=3001 -e COOKIE_SECURE=1 today-crm:demo node scripts/public-demo.mjs
+  -e DEMO_DIR=/tmp -e DEMO_PORT=3001 -e COOKIE_SECURE=1 today-crm:demo
 ```
+
+Скрипт демо написан на Node.js и запускает программу CRM сам, поэтому нужна цель `demo`: в обычном образе CRM Node.js нет.
 
 Наружу — через обратный прокси с HTTPS. Контейнер держите в строгих рамках: файловая система только для чтения, без
 лишних прав, с пределом памяти. Для работы на сайте под путём (`/crm-demo/`) соберите образ с

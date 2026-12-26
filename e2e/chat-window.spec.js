@@ -13,7 +13,7 @@ const ago = hours => new Date(Date.now() - hours * 36e5).toISOString();
 const chatWindow = (page, deal) => page.getByRole('dialog', { name: `Чат сделки ${deal.name}` });
 const plaques = page => page.getByRole('list', { name: 'Свёрнутые переписки' }).getByRole('listitem');
 const firstName = name => name.split(/\s+/)[0];
-// openChat из любого места CRM (src/chat-open.js): лента, значки у контакта, быстрое окно, карточка. Пока приложение
+// openChat из любого места CRM (src/chat-open.ts): лента, значки у контакта, быстрое окно, карточка. Пока приложение
 // загружается, событие некому принять: повторяем, пока не откроется окно
 const dispatchOpen = (page, detail) =>
   page.evaluate(detail => window.dispatchEvent(new CustomEvent('today-crm:open-chat', { detail })), {
@@ -409,13 +409,13 @@ test('скриншот 6 МБ уходит сжатым до 1 МБ и 2560 px',
     return [img.naturalWidth, img.naturalHeight];
   });
   expect(Math.max(...dims)).toBeLessThanOrEqual(2560);
-  // до 1 МБ: размер в килобайтах (src/ChatWindow.jsx sizeText)
+  // до 1 МБ: размер в килобайтах (src/ChatWindow.tsx sizeText)
   await expect(chip).toContainText(/(\d+ КБ|1 МБ) · из буфера/);
   await input.press('Enter');
   await expect(win.locator('.comms-bubble.is-out .attachment-thumb')).toHaveCount(1);
   const sent = (await api.deal(deal.id)).communications.find(row => row.direction === 'outgoing');
   expect(sent.attachments).toHaveLength(1);
-  // сервер пересохраняет картинку сам (server/image-clean.js): размер у него свой, формат — JPEG
+  // сервер пересохраняет картинку сам (rust/crates/crm-server/src/picture.rs): размер у него свой, формат — JPEG
   expect(sent.attachments[0].mime_type).toBe('image/jpeg');
 });
 

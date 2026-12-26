@@ -1,14 +1,20 @@
-// Список разговоров раздела «Диалоги»: таблицу comms_chats ведут триггеры ленты (server/comms/chat-registry.js).
+// Список разговоров раздела «Диалоги»: таблицу comms_chats ведут триггеры ленты (rust/crates/crm-core/src/schema/chats.sql).
 // После любых действий с лентой — запись, прочтение, принятие заявки, перенос, удаление — список равен пересчёту с нуля.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { startApi, uniq } from './api-harness.mjs';
+import { roleForRights, schemaPart, threadKey as keyIn, upgradedCopy } from './crm-kit.mjs';
+import { planOf, sqlTrace } from './sql-trace.mjs';
 
-const api = await startApi('comms-chat-list');
+const trace = sqlTrace();
+const api = await startApi('comms-chat-list', trace.env);
 const { db, admin, stages } = api;
 const activeStage = stages.find(stage => stage.kind === 'active');
-const { CHAT_REBUILD_SQL, createChatRegistry } = await import('../server/comms/chat-registry.js');
-const { threadKey } = await import('../server/comms/thread-key.js');
+const threadKey = (...conversation) => keyIn(db, ...conversation);
+// первое заполнение списка: SELECT из вставки, которой схема собирает его с нуля
+const CHAT_REBUILD_SQL = schemaPart('chats_fill')
+  .replace(/^[^]*?\bSELECT\b/, 'SELECT')
+  .replace(/;\s*$/, '');
 
 const link = name =>
   Number(
@@ -29,12 +35,15 @@ const lead = () =>
       .prepare("INSERT INTO inbox_leads (pipeline_id,title,status) VALUES (?,?,'pending')")
       .run(activeStage.pipeline_id, uniq('Заявка')).lastInsertRowid,
   );
-const insert = db.prepare(`INSERT INTO deal_communications
+const INSERT = `INSERT INTO deal_communications
   (deal_id,inbox_lead_id,kind,direction,body,source,integration_id,channel,peer,conv_key,seen_at)
-  VALUES (@deal,@lead,@kind,@direction,@body,'integration',@link,@channel,@peer,@key,@seen)`);
-const put = ({ deal = null, lead = null, link = linkA, channel = 'tg_personal_1', peer = 'tg@1.100', ...row }) =>
+  VALUES (@deal,@lead,@kind,@direction,@body,'integration',@link,@channel,@peer,@key,@seen)`;
+const put = (
+  { deal = null, lead = null, link = linkA, channel = 'tg_personal_1', peer = 'tg@1.100', ...row },
+  conn = db,
+) =>
   Number(
-    insert.run({
+    conn.prepare(INSERT).run({
       deal,
       lead,
       kind: 'message',
@@ -48,8 +57,8 @@ const put = ({ deal = null, lead = null, link = linkA, channel = 'tg_personal_1'
       ...row,
     }).lastInsertRowid,
   );
-const listed = () => db.prepare('SELECT * FROM comms_chats ORDER BY place,conv_key').all();
-const rebuilt = () => db.prepare(`SELECT * FROM (${CHAT_REBUILD_SQL}) ORDER BY place,conv_key`).all();
+const listed = (from = db) => from.prepare('SELECT * FROM comms_chats ORDER BY place,conv_key').all();
+const rebuilt = (from = db) => from.prepare(`SELECT * FROM (${CHAT_REBUILD_SQL}) ORDER BY place,conv_key`).all();
 const same = step => assert.deepEqual(listed(), rebuilt(), step);
 const row = (place, peer = 'tg@1.100', linkId = linkA, channel = 'tg_personal_1') =>
   db.prepare('SELECT * FROM comms_chats WHERE place=? AND conv_key=?').get(place, threadKey(linkId, channel, peer));
@@ -158,27 +167,28 @@ test('список разговоров: случайные действия н�
   }
   same('в конце');
   const before = listed();
-  createChatRegistry(db);
-  assert.deepEqual(listed(), before);
+  // запуск новой версии на той же базе список не трогает
+  upgradedCopy(db).close();
+  assert.deepEqual(listed(upgradedCopy(db)), before);
   // таблицы не было (база прежней версии): список собирается из ленты целиком
-  db.exec('DROP TABLE comms_chats');
-  createChatRegistry(db);
-  assert.deepEqual(listed(), before);
+  const triggers = ['insert', 'seen', 'move_out', 'move_in', 'delete', 'owner'];
+  const dropAll = `${triggers.map(name => `DROP TRIGGER comms_chats_${name};`).join('')} DROP TABLE comms_chats;`;
+  assert.deepEqual(listed(upgradedCopy(db, copy => copy.exec(dropAll))), before);
   // список прежнего вида (без ответственного) собирается заново вместе с триггерами
-  db.exec(`${['insert', 'seen', 'move_out', 'move_in', 'delete', 'owner'].map(name => `DROP TRIGGER comms_chats_${name};`).join('')}
-    DROP TABLE comms_chats;
+  const upgraded = upgradedCopy(db, copy =>
+    copy.exec(`${dropAll}
     CREATE TABLE comms_chats (place INTEGER NOT NULL, conv_key TEXT NOT NULL, integration_id INTEGER NOT NULL,
       channel TEXT NOT NULL, last_id INTEGER NOT NULL, waiting INTEGER NOT NULL, unseen INTEGER NOT NULL DEFAULT 0,
       PRIMARY KEY (place, conv_key)) WITHOUT ROWID;
-    INSERT INTO comms_chats VALUES (1,'устаревшая строка',1,'x',1,0,0);`);
-  createChatRegistry(db);
-  assert.deepEqual(listed(), before);
-  put({ deal: deals[0], peer: 'tg@1.777' });
-  same('после пересборки');
+    INSERT INTO comms_chats VALUES (1,'устаревшая строка',1,'x',1,0,0);`),
+  );
+  assert.deepEqual(listed(upgraded), before);
+  put({ deal: deals[0], peer: 'tg@1.777' }, upgraded);
+  assert.deepEqual(listed(upgraded), rebuilt(upgraded), 'после пересборки');
+  assert.notDeepEqual(listed(upgraded), before);
 });
 
 // --- GET /api/chats ---
-const { chatsPageSql } = await import('../server/comms/chat-list.js');
 const linkC = Number(
   db.prepare("INSERT INTO integration_links (name,kind,channels_json) VALUES (?,'messaging',?)").run(
     'Telegram Personal · Иван',
@@ -313,47 +323,37 @@ test('«Диалоги»: разговоры всех сделок и заяво
   for (const query of ['tab=unknown', 'channel=Плохой', 'before=abc']) await admin.get('/chats?' + query, 400);
 });
 
-test('«Диалоги»: страница идёт по индексу списка, сделки и заявки — по первичному ключу', () => {
-  const scopes = { deal: 'd.owner_id=@me', lead: "(l.status='pending' OR l.resolved_by=@me)" };
-  for (const [tab, channel, index, extra] of [
-    ['all', null, 'idx_comms_chats_last'],
-    ['waiting', null, 'idx_comms_chats_waiting'],
-    ['all', 'tg_personal_9', 'idx_comms_chats_channel'],
-    ['waiting', 'tg_personal_9', 'idx_comms_chats_channel_waiting'],
+test('«Диалоги»: страница идёт по индексу списка, сделки и заявки — по первичному ключу', async () => {
+  const own = await api.addMember('Планы своих', OLD_MEMBER);
+  for (const [client, query, indexes] of [
+    [admin, '', ['idx_comms_chats_last']],
+    [admin, 'tab=waiting', ['idx_comms_chats_waiting']],
+    [admin, 'channel=tg_personal_9', ['idx_comms_chats_channel']],
+    [admin, 'tab=waiting&channel=tg_personal_9', ['idx_comms_chats_channel_waiting']],
     // «Мои» и сотрудник, которому видны только свои сделки, — по индексу ответственного; заявки — своей половиной
-    ['mine', null, 'idx_comms_chats_owner'],
-    ['mine', 'tg_personal_9', 'idx_comms_chats_owner'],
-    ['all', null, 'idx_comms_chats_owner', { owned: true, only: 'deals' }],
-    ['waiting', null, 'idx_comms_chats_leads', { owned: true, only: 'leads' }],
+    [admin, 'tab=mine', ['idx_comms_chats_owner']],
+    [admin, 'tab=mine&channel=tg_personal_9', ['idx_comms_chats_owner']],
+    [own.client, '', ['idx_comms_chats_owner', 'idx_comms_chats_leads']],
+    [own.client, 'tab=waiting', ['idx_comms_chats_owner', 'idx_comms_chats_leads']],
   ]) {
-    const sql = chatsPageSql({ tab, channel, ...scopes, ...extra });
-    const leads = extra?.only === 'leads';
-    const params = {
-      before: 1e15,
-      limit: 51,
-      ...(leads && tab === 'mine' ? {} : { me: 1 }),
-      ...((tab === 'mine' || extra?.owned) && !leads ? { self: 1 } : {}),
-      ...(channel ? { channel } : {}),
-    };
-    const plan = db
-      .prepare('EXPLAIN QUERY PLAN ' + sql)
-      .all(params)
-      .map(step => step.detail);
-    const where = `${tab} ${channel ?? ''}: ${plan.join(' | ')}`;
-    assert.ok(
-      plan.some(step => step.includes(index)),
-      where,
-    );
-    assert.ok(!plan.some(step => /TEMP B-TREE/.test(step)), where);
-    assert.ok(!plan.some(step => /SCAN (d|l|deals|inbox_leads)\b/.test(step)), where);
-    assert.ok(
-      plan.some(step =>
-        (leads ? /SEARCH l (EXISTS )?USING INTEGER PRIMARY KEY/ : /SEARCH d (EXISTS )?USING INTEGER PRIMARY KEY/).test(
-          step,
-        ),
-      ),
-      where,
-    );
+    const queries = await trace.during(() => page(client, query));
+    const plans = queries.filter(sql => /\bcomms_chats\b/.test(sql)).map(sql => planOf(db, sql));
+    const where = `${query}: ${plans.map(plan => plan.join(' | ')).join('\n')}`;
+    for (const index of indexes)
+      assert.ok(
+        plans.some(plan => plan.some(step => new RegExp(`INDEX ${index}\\b`).test(step))),
+        where,
+      );
+    for (const plan of plans) {
+      // половины сотрудника «только свои» уже ограничены страницей: сортируется не больше неё
+      const sorted = plan.filter((step, i) => /TEMP B-TREE/.test(step) && !/^SCAN \(subquery/.test(plan[i - 1]));
+      assert.deepEqual(sorted, [], where);
+      assert.ok(!plan.some(step => /SCAN (d|l|deals|inbox_leads)\b/.test(step)), where);
+      assert.ok(
+        plan.some(step => /SEARCH [dl] (EXISTS )?USING INTEGER PRIMARY KEY/.test(step)),
+        where,
+      );
+    }
   }
 });
 
@@ -399,7 +399,6 @@ test('поиск диалогов: название, контакт, собес�
   );
   for (const q of ['" OR nonexistentphrase *', '***', '(', 'а', 'неттакогоимени']) assert.deepEqual(await ids(q), []);
   await admin.get('/chats?q=один&q=два', 400);
-  const { roleForRights } = await import('../server/access/migrate.js');
   const role = rights => admin.patch('/users/' + user.id, { role_id: roleForRights(db, rights, 'own') });
   await role(['see.notes']);
   assert.deepEqual(await ids('вишне', client), [second, first]);
@@ -419,39 +418,37 @@ test('поиск диалогов: название, контакт, собес�
 });
 
 test('поиск диалогов: FTS, ключи записей и связей, разговоры по первичному ключу place', async () => {
-  const { chatSearchQueries } = await import('../server/comms/chat-list.js');
-  const plan = (sql, args) =>
-    db
-      .prepare('EXPLAIN QUERY PLAN ' + sql)
-      .all(...args)
-      .map(row => row.detail)
-      .join('\n');
-  for (const q of ['Анна', 'Сад К']) {
-    const queries = chatSearchQueries({ user: { id: 1 } }, 'all', q);
-    assert.equal(queries.length, 4);
-    for (const { sql, args } of queries) {
-      const steps = plan(sql, args);
+  for (const q of ['Анна', 'Сад К'])
+    for (const tab of ['all', 'mine', 'waiting']) {
+      const queries = await trace.during(() => page(admin, new URLSearchParams({ tab, q })));
+      const words = queries.filter(sql => / MATCH /.test(sql));
+      assert.ok(words.length, 'поиск по словам не выполнялся');
+      const steps = words.map(sql => planOf(db, sql).join('\n')).join('\n');
       assert.match(steps, /VIRTUAL TABLE INDEX .*M/, steps);
-      assert.doesNotMatch(steps, /SCAN (?:d|l|ct|c|dc|t|search_index)\b/, steps);
-      if (sql.includes('deal_contacts')) {
-        for (const idx of ['idx_deals_contact_live', 'idx_deal_contacts_contact', 'idx_deal_communications_contact'])
-          assert.ok(steps.includes(idx), steps);
+      assert.doesNotMatch(steps, /SCAN (?:d|l|ct|c|dc)\b/, steps);
+      if (steps.includes('named'))
+        for (const index of ['idx_deals_contact_live', 'idx_deal_contacts_contact', 'idx_deal_communications_contact'])
+          assert.ok(steps.includes(index), steps);
+      // SCAN t в конце плана — уже отобранная страница
+      const chats = queries
+        .filter(sql => /\bcomms_chats\b/.test(sql) && sql.includes('@matches'))
+        .map(sql => planOf(db, sql).join('\n'));
+      if (q === 'Анна') assert.ok(steps.includes('named') && chats.length, steps);
+      for (const plan of chats) {
+        assert.match(plan, /SEARCH t USING PRIMARY KEY \(place=\?/, plan);
+        assert.doesNotMatch(plan, /SCAN (d|l)\b/, plan);
       }
     }
-  }
-  for (const tab of ['all', 'mine', 'waiting']) {
-    const sql = chatsPageSql({ tab, channel: 'telegram', deal: '1', lead: '1', search: true });
-    const steps = plan(sql, [{ matches: '[[1],[-1]]', before: 1000, limit: 51, self: 1, channel: 'telegram' }]);
-    assert.match(steps, /SEARCH t USING PRIMARY KEY \(place=\?/, steps);
-    assert.doesNotMatch(steps, /SCAN (d|l|t)\b/, steps);
-  }
 });
 
 test('поиск заявок: триггеры после разных правок дают тот же указатель, что и первое заполнение', async () => {
-  const { createChatLeadIndex } = await import('../server/comms/chat-lead-index.js');
   const ids = [];
-  const read = () => db.prepare('SELECT term,doc,col,offset FROM temp.chat_words ORDER BY term,doc,col,offset').all();
-  db.exec("CREATE VIRTUAL TABLE temp.chat_words USING fts5vocab(main,chat_leads_fts,'instance')");
+  const read = (from = db) => {
+    from.exec("CREATE VIRTUAL TABLE temp.chat_words USING fts5vocab(main,chat_leads_fts,'instance')");
+    const words = from.prepare('SELECT term,doc,col,offset FROM temp.chat_words ORDER BY term,doc,col,offset').all();
+    from.exec('DROP TABLE temp.chat_words');
+    return words;
+  };
   let seed = 92;
   const random = max => (seed = (seed * 1664525 + 1013904223) >>> 0) % max;
   for (let i = 0; i < 200; i++) {
@@ -464,13 +461,13 @@ test('поиск заявок: триггеры после разных прав
     }
   }
   const after = read();
-  createChatLeadIndex(db);
-  assert.deepEqual(read(), after);
-  db.exec(
-    'DROP TRIGGER chat_leads_insert; DROP TRIGGER chat_leads_update; DROP TRIGGER chat_leads_delete; DROP TABLE chat_leads_fts',
+  assert.deepEqual(read(upgradedCopy(db)), after);
+  const rebuiltIndex = upgradedCopy(db, copy =>
+    copy.exec(
+      'DROP TRIGGER chat_leads_insert; DROP TRIGGER chat_leads_update; DROP TRIGGER chat_leads_delete; DROP TABLE chat_leads_fts',
+    ),
   );
-  createChatLeadIndex(db);
-  assert.deepEqual(read(), after);
+  assert.deepEqual(read(rebuiltIndex), after);
 });
 
 test('прочтение заявки ограничено её разговором и последней показанной строкой, статус «Без ответа» сохраняется', async () => {
@@ -484,7 +481,6 @@ test('прочтение заявки ограничено её разговор
   const path = '/inbox/' + id + '/conversations/' + row(-id).conv_key + '/seen';
   const seen = through_id => ({ through_id });
   const { client, user } = await api.addMember('Читатель');
-  const { roleForRights } = await import('../server/access/migrate.js');
   const role = rights => admin.patch('/users/' + user.id, { role_id: roleForRights(db, rights, 'all') });
   await role(['see.notes']);
   await client.post(path, seen(last), 403);

@@ -8,6 +8,4 @@
 3. В настройках MCP включите `today-crm`, откройте список его инструментов и попросите агента вывести воронки через
    `list_pipelines`.
 
-Если сборка Cursor не подставляет переменную в заголовок, перенесите в пользовательский `~/.cursor/mcp.json` локальную
-настройку stdio из [примера для Claude Desktop](../claude-desktop/claude_desktop_config.json) и заполните пути и ключ.
-Храните этот файл только в своей учётной записи. [Подключение MCP по `mcp.json` в Cursor](https://cursor.com/guides/coding-agent-mcp).
+[Подключение MCP по `mcp.json` в Cursor](https://cursor.com/guides/coding-agent-mcp).

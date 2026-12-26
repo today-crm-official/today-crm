@@ -1,13 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { cookieClient, openServer } from './api-harness.mjs';
+import { roleForOld } from './crm-kit.mjs';
 
 // Сотрудник с доступом «только свои сделки» не трогает чужие: примечания, закрепление, удаление.
 // Отклонить заявку из «Неразобранного» может только тот, кому можно создавать сделки.
 test('доступ «только свои»: чужая сделка закрыта для примечаний и удаления, заявки — по праву', async () => {
   const { db, base, close } = await openServer('access');
   const request = cookieClient(base);
-  const { roleForOld } = await import('../server/access/migrate.js');
   try {
     await request('/setup', 'POST', { name: 'Admin', email: 'admin@example.test', password: 'passphrase-for-tests' });
     const pipeline = await request('/pipelines', 'POST', { name: 'Продажи' }, 201);

@@ -8,12 +8,14 @@
 // - «Написать» и «Позвонить» — не больше 30 в минуту на сотрудника;
 // - превью фото от клиента считается при первом показе в отдельном потоке и дальше отдаётся с диска.
 // Пределы потоков записи (2 на сотрудника — 429, 20 на CRM — 503) — tests/comms-recording.test.js
-import { mock, test, after } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createServer } from 'node:http';
+import { existsSync, readdirSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { join } from 'node:path';
 import { startApi, uniq } from './api-harness.mjs';
-import { keyPrefix, newKeyToken, sha256 } from '../server/integrations/api-keys.js';
+import { bridge, bridgeKey, listen, sleep, withServer } from './comms-kit.mjs';
+import { oldToRights, roleForRights, threadKey } from './crm-kit.mjs';
 
 // предел частоты включён (в тестах он выключен по умолчанию): ведро ключа подключения — своё, со своими 30 и 10 в
 // секунду; ведро сессии здесь широкое, чтобы остальные запросы файла в него не упирались
@@ -28,13 +30,9 @@ process.env.TODAY_CRM_COMMS_MEDIA_ALLOWED_HOSTS = '127.0.0.1';
 const api = await startApi('comms-load');
 const { db, admin, owner, stages, base } = api;
 const activeStage = stages.find(stage => stage.kind === 'active');
-const { saveCommunication, callInput, messageInput } = await import('../server/comms/api.js');
-const { withAttachments } = await import('../server/core.js');
-const { present } = await import('../server/access/present.js');
-const { oldToRights, roleForRights } = await import('../server/access/migrate.js');
-const { CARD_COMMUNICATIONS } = await import('../server/routes/deals.js');
-const { LEADS_PER_MINUTE, FLOOD_MARK } = await import('../server/comms/resolve.js');
-const { SENDS_PER_MINUTE } = await import('../server/comms/actions.js');
+const LEADS_PER_MINUTE = 60;
+const FLOOD_MARK = 'Много звонков подряд: события с новых номеров сверх 60 в минуту собраны в этой заявке';
+const SENDS_PER_MINUTE = 30;
 
 const require = createRequire(import.meta.url);
 const { PNG } = require('../vendor/pngjs-7.0.0/lib/png.js');
@@ -42,18 +40,13 @@ const jpeg = require('../vendor/jpeg-js-0.4.4/index.js');
 
 // --- данные ---
 function newLink(kind = 'telephony') {
-  const token = newKeyToken();
-  const keyId = Number(
-    db
-      .prepare('INSERT INTO api_keys (name,token_hash,prefix,scopes_json) VALUES (?,?,?,?)')
-      .run(uniq('Ключ'), sha256(token), keyPrefix(token), JSON.stringify(['comms:write'])).lastInsertRowid,
-  );
+  const { id: keyId, token } = bridgeKey(db, uniq('Ключ'));
   const id = Number(
     db
       .prepare('INSERT INTO integration_links (name,kind,channels_json,pipeline_id,api_key_id) VALUES (?,?,?,?,?)')
       .run(uniq('Подключение'), kind, JSON.stringify(['whatsapp']), activeStage.pipeline_id, keyId).lastInsertRowid,
   );
-  return { id, token, row: db.prepare('SELECT * FROM integration_links WHERE id=?').get(id) };
+  return { id, token };
 }
 let phoneSeq = 1000;
 const newPhone = () => `+7 916 333-${phoneSeq++}`;
@@ -100,7 +93,8 @@ const ownOnly = await member('Только свои', { scope: 'own' });
 function longThread(dealId, count, link) {
   const insert = db.prepare(`INSERT INTO deal_communications
     (deal_id,user_id,kind,direction,body,created_at,source,integration_id,external_id,channel,peer,status,recording_url,
-     external_files_json,seen_at) VALUES (?,?,?,?,?,?,'integration',?,?,?,?,?,?,?,?)`);
+     external_files_json,seen_at,conv_key) VALUES (?,?,?,?,?,?,'integration',?,?,?,?,?,?,?,?,?)`);
+  const conversation = threadKey(db, link.id, 'whatsapp', '+7 916 000-11-22');
   db.transaction(() => {
     for (let i = 0; i < count; i++) {
       const call = i % 20 === 0;
@@ -123,24 +117,34 @@ function longThread(dealId, count, link) {
           ? JSON.stringify([{ url: 'https://files.example.com/a.png', name: 'a.png', mime: 'image/png' }])
           : '[]',
         i === count - 1 ? null : time,
+        call ? null : conversation,
       );
     }
   })();
 }
 
-// копия прежнего кода карточки (прежний код, server/routes/deals.js): вся переписка сделки разом;
-// имя подключения link_name добавлено задачей 8 в обе стороны: сравнение — про страницы
-const oldCardCommunications = (userId, dealId) =>
-  present({ user: { id: userId } }, 'deal', {
-    communications: withAttachments(
-      db
-        .prepare(
-          `SELECT c.*,u.name author,l.name link_name FROM deal_communications c LEFT JOIN users u ON u.id=c.user_id
-           LEFT JOIN integration_links l ON l.id=c.integration_id WHERE c.deal_id=? ORDER BY c.id DESC`,
-        )
-        .all(dealId),
-    ),
-  }).communications;
+// Вся переписка сделки разом, как её должен увидеть сотрудник: строка базы, где служебные столбцы заменены на то, что
+// нужно окну. Правила скрытия — rust/crates/crm-core/src/access/present.rs, здесь они записаны отдельно
+const phoneMask = text => text.replace(/\+7 916 000-00-\d\d/, 'скрыто');
+const wholeThread = (dealId, { details = true, files = true } = {}) =>
+  db
+    .prepare(
+      `SELECT c.*,u.name author,l.name link_name FROM deal_communications c LEFT JOIN users u ON u.id=c.user_id
+       LEFT JOIN integration_links l ON l.id=c.integration_id WHERE c.deal_id=? ORDER BY c.id DESC`,
+    )
+    .all(dealId)
+    .map(({ recording_url, external_files_json, meta_json, conv_key, thread_key, ...row }) => ({
+      ...row,
+      ...(conv_key ? { thread: conv_key } : {}),
+      body: details ? row.body : phoneMask(row.body),
+      peer: details ? row.peer : 'скрыто',
+      has_recording: !!recording_url,
+      external_files: files
+        ? JSON.parse(external_files_json).map(({ name, mime }, n) => ({ n, name, mime, size: null }))
+        : [],
+      attachments: JSON.parse(row.attachments_json),
+      mail: meta_json ?? thread_key ?? null,
+    }));
 
 // вся переписка через новую карточку и страницы «раньше»
 async function pagedCommunications(client, dealId, limit) {
@@ -166,7 +170,6 @@ const thread = dealOf();
 longThread(thread.dealId, 5000, threadLink);
 
 test('карточка сделки с 5000 сообщений отдаёт 30 и курсор', async () => {
-  assert.equal(CARD_COMMUNICATIONS, 30);
   const card = await admin.get(`/deals/${thread.dealId}`);
   assert.equal(card.communications.length, 30);
   const ids = db
@@ -192,11 +195,11 @@ test('карточка сделки с 5000 сообщений отдаёт 30 �
 
 test('страницы «раньше»: по 50, предел 50; вся переписка — тот же ответ, что прежняя карточка', async () => {
   for (const who of [
-    { client: admin, id: owner.id },
-    { client: noDetails.client, id: noDetails.user.id },
-    { client: noFiles.client, id: noFiles.user.id },
+    { client: admin },
+    { client: noDetails.client, sees: { details: false } },
+    { client: noFiles.client, sees: { files: false } },
   ]) {
-    const old = oldCardCommunications(who.id, thread.dealId);
+    const old = wholeThread(thread.dealId, who.sees);
     const { card, all, pages } = await pagedCommunications(who.client, thread.dealId);
     // первые 30 — последние 30 прежнего ответа, дальше — по порядку без пропусков
     assert.deepEqual(card.communications, old.slice(0, 30));
@@ -246,18 +249,13 @@ const callBody = phone => ({
   from: phone,
   status: 'answered',
 });
-const bridge = (token, body, raw) =>
-  fetch(base + '/v1/calls', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-    body: raw ?? JSON.stringify(body),
-  });
+const ring = (link, body, at = base) => bridge(at, link.token, 'calls', body);
 
 test('ключ подключения: 31-й запрос разом — 429 с Retry-After; ведро ключа своё', async () => {
   const link = newLink();
   const { phone } = dealOf();
   const started = performance.now();
-  const replies = await Promise.all(Array.from({ length: 40 }, () => bridge(link.token, callBody(phone))));
+  const replies = await Promise.all(Array.from({ length: 40 }, () => ring(link, callBody(phone))));
   // ведро пополняется по 10 в секунду: на медленной машине CI за время залпа приходит ещё жетон-другой
   const refill = Math.ceil(((performance.now() - started) / 1000) * 10);
   const ok = replies.filter(reply => reply.status === 201).length;
@@ -266,101 +264,95 @@ test('ключ подключения: 31-й запрос разом — 429 с 
   assert.equal(ok + limited.length, 40, `429: ${limited.length}`);
   assert.ok(Number(limited[0].headers.get('Retry-After')) >= 1);
   // ведро ключа не задевает другое подключение и сотрудников
-  assert.equal((await bridge(newLink().token, callBody(phone))).status, 201);
+  assert.equal((await ring(newLink(), callBody(phone))).status, 201);
   assert.equal((await admin.raw('/me')).status, 200);
   // ведро пополняется по 10 в секунду
-  await new Promise(wake => setTimeout(wake, 300));
-  assert.equal((await bridge(link.token, callBody(phone))).status, 201);
+  await sleep(300);
+  assert.equal((await ring(link, callBody(phone))).status, 201);
 });
 
 test('тело события больше 64 КБ — 413', async () => {
   const link = newLink();
-  const reply = await bridge(link.token, null, JSON.stringify({ ...callBody(newPhone()), pad: 'x'.repeat(70_000) }));
+  const reply = await ring(link, { ...callBody(newPhone()), pad: 'x'.repeat(70_000) });
   assert.equal(reply.status, 413);
 });
 
-test('61-я заявка подключения за минуту ложится в последнюю заявку с пометкой', () => {
-  assert.equal(LEADS_PER_MINUTE, 60);
-  const link = newLink();
-  const call = () => saveCommunication(db, link.row, callInput(callBody(newPhone())));
-  const leads = Array.from({ length: LEADS_PER_MINUTE }, call).map(saved => saved.inbox_lead_id);
-  assert.equal(new Set(leads).size, LEADS_PER_MINUTE, 'до предела — заявка на номер');
-  const last = leads.at(-1);
-  const over = [call(), call(), call()];
-  assert.deepEqual(
-    over.map(saved => saved.inbox_lead_id),
-    [last, last, last],
-  );
-  const lead = db.prepare('SELECT * FROM inbox_leads WHERE id=?').get(last);
-  assert.equal(lead.message.split(FLOOD_MARK).length - 1, 1, 'пометка — один раз');
-  assert.equal(db.prepare('SELECT COUNT(*) FROM deal_communications WHERE inbox_lead_id=?').pluck().get(last), 4);
-  // другое подключение считает своё
-  const other = newLink();
-  const fresh = saveCommunication(db, other.row, callInput(callBody(newPhone())));
-  assert.ok(!leads.includes(fresh.inbox_lead_id));
-  // повтор номера, уже ждущего в заявке, — в свою заявку, как всегда
-  const known = db.prepare('SELECT phone FROM inbox_leads WHERE id=?').pluck().get(leads[0]);
-  assert.equal(saveCommunication(db, link.row, callInput(callBody(known))).inbox_lead_id, leads[0]);
-  // через минуту — снова новые заявки
-  const now = Date.now();
-  mock.method(Date, 'now', () => now + 61_000);
-  try {
-    const later = call();
-    assert.ok(later.inbox_lead_id && !leads.includes(later.inbox_lead_id));
-  } finally {
-    mock.restoreAll();
-  }
-  // последнюю заявку приняли — переполнение идёт в новую заявку, а не в принятую
-  const flood = newLink();
-  const floodLeads = Array.from({ length: LEADS_PER_MINUTE }, () =>
-    saveCommunication(db, flood.row, callInput(callBody(newPhone()))),
-  ).map(saved => saved.inbox_lead_id);
-  db.prepare("UPDATE inbox_leads SET status='accepted' WHERE id=?").run(floodLeads.at(-1));
-  const next = saveCommunication(db, flood.row, callInput(callBody(newPhone())));
-  assert.ok(!floodLeads.includes(next.inbox_lead_id));
-  const nextFlood = saveCommunication(db, flood.row, callInput(callBody(newPhone())));
-  assert.equal(nextFlood.inbox_lead_id, next.inbox_lead_id);
-});
+// поток заявок шлём второй программе без предела частоты: здесь проверяется предел заявок, а не ведро ключа. Счёт
+// заявок за минуту у каждой программы свой
+const flooded = run => withServer({ RATE_LIMIT: 'off' }, run);
+const each = async (list, run) => {
+  const out = [];
+  for (const item of list) out.push(await run(item));
+  return out;
+};
+const saved = ({ status, data }) => {
+  assert.equal(status, 201, JSON.stringify(data));
+  return data;
+};
+
+// через минуту счёт начинается заново — flood_counts_one_minute в rust/crates/crm-core/src/comms/resolve.rs
+test('61-я заявка подключения за минуту ложится в последнюю заявку с пометкой', () =>
+  flooded(async at => {
+    const link = newLink();
+    const call = async (from = link, phone = newPhone()) => saved(await ring(from, callBody(phone), at)).inbox_lead_id;
+    const numbers = Array(LEADS_PER_MINUTE).fill();
+    const leads = await each(numbers, () => call());
+    assert.equal(new Set(leads).size, LEADS_PER_MINUTE, 'до предела — заявка на номер');
+    const last = leads.at(-1);
+    const over = [await call(), await call(), await call()];
+    assert.deepEqual(over, [last, last, last]);
+    const lead = db.prepare('SELECT * FROM inbox_leads WHERE id=?').get(last);
+    assert.equal(lead.message.split(FLOOD_MARK).length - 1, 1, 'пометка — один раз');
+    assert.equal(db.prepare('SELECT COUNT(*) FROM deal_communications WHERE inbox_lead_id=?').pluck().get(last), 4);
+    // другое подключение считает своё
+    assert.ok(!leads.includes(await call(newLink())));
+    // повтор номера, уже ждущего в заявке, — в свою заявку, как всегда
+    const known = db.prepare('SELECT phone FROM inbox_leads WHERE id=?').pluck().get(leads[0]);
+    assert.equal(await call(link, known), leads[0]);
+    // последнюю заявку приняли — переполнение идёт в новую заявку, а не в принятую
+    const flood = newLink();
+    const floodLeads = await each(numbers, () => call(flood));
+    db.prepare("UPDATE inbox_leads SET status='accepted' WHERE id=?").run(floodLeads.at(-1));
+    const next = await call(flood);
+    assert.ok(!floodLeads.includes(next));
+    assert.equal(await call(flood), next);
+  }));
 
 // --- отправка менеджером ---
 
 // принятие заявки переполнения : в ней сообщения многих собеседников, а контакт сделки — собеседник
 // самой заявки. За контактом запоминается только он; остальные собеседники остаются незнакомыми, их следующее сообщение
 // снова придёт заявкой, а не в эту сделку
-test('принятие заявки переполнения: за контактом запоминается только собеседник заявки', async () => {
-  const link = newLink('messaging');
-  const say = peer =>
-    saveCommunication(
-      db,
-      link.row,
-      messageInput(link.row, {
+test('принятие заявки переполнения: за контактом запоминается только собеседник заявки', () =>
+  flooded(async at => {
+    const link = newLink('messaging');
+    const say = peer =>
+      bridge(at, link.token, 'messages', {
         external_id: uniq('flood').replace(/\s/g, '-'),
         direction: 'incoming',
         channel: 'whatsapp',
         peer,
         text: 'Здравствуйте',
-      }),
+      }).then(reply => saved(reply).inbox_lead_id);
+    const peers = Array.from({ length: LEADS_PER_MINUTE }, newPhone);
+    const leads = await each(peers, say);
+    const last = leads.at(-1);
+    const strangers = [newPhone(), newPhone()];
+    for (const peer of strangers) assert.equal(await say(peer), last, 'сверх предела — в последнюю заявку');
+    const { deal_id: dealId } = await admin.post(`/inbox/${last}/accept`, { stage_id: activeStage.id });
+    const remembered = db
+      .prepare('SELECT peer FROM channel_peers WHERE integration_id=? ORDER BY peer')
+      .pluck()
+      .all(link.id);
+    assert.deepEqual(remembered, [peers.at(-1)]);
+    assert.equal(
+      db.prepare('SELECT COUNT(*) FROM deal_communications WHERE deal_id=?').pluck().get(dealId),
+      3,
+      'все записи заявки — в сделке',
     );
-  const peers = Array.from({ length: LEADS_PER_MINUTE }, newPhone);
-  const leads = peers.map(peer => say(peer).inbox_lead_id);
-  const last = leads.at(-1);
-  const strangers = [newPhone(), newPhone()];
-  for (const peer of strangers) assert.equal(say(peer).inbox_lead_id, last, 'сверх предела — в последнюю заявку');
-  const { deal_id: dealId } = await admin.post(`/inbox/${last}/accept`, { stage_id: activeStage.id });
-  const remembered = db
-    .prepare('SELECT peer FROM channel_peers WHERE integration_id=? ORDER BY peer')
-    .pluck()
-    .all(link.id);
-  assert.deepEqual(remembered, [peers.at(-1)]);
-  assert.equal(
-    db.prepare('SELECT COUNT(*) FROM deal_communications WHERE deal_id=?').pluck().get(dealId),
-    3,
-    'все записи заявки — в сделке',
-  );
-});
+  }));
 
 test('«Позвонить» и «Написать»: 31-й запрос сотрудника за минуту — 429 с Retry-After', async () => {
-  assert.equal(SENDS_PER_MINUTE, 30);
   const hook = await admin.post(
     '/integrations/webhooks',
     { name: uniq('Мостик'), url: 'http://127.0.0.1:9/hook', events: ['call.requested'] },
@@ -404,7 +396,7 @@ const png = (width, height) => {
 };
 const PICTURE = png(800, 600);
 const hits = new Map();
-const upstream = createServer((req, res) => {
+const port = await listen((req, res) => {
   hits.set(req.url, (hits.get(req.url) ?? 0) + 1);
   if (req.url === '/photo.png') {
     res.writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': PICTURE.length });
@@ -428,12 +420,6 @@ const upstream = createServer((req, res) => {
   }
   res.writeHead(404).end();
 });
-const port = await new Promise(ready => upstream.listen(0, '127.0.0.1', () => ready(upstream.address().port)));
-after(async () => {
-  upstream.closeAllConnections();
-  await new Promise(closed => upstream.close(closed));
-});
-
 test('превью фото от клиента: первый показ считает и сохраняет, дальше — с диска; не картинка — 404', async () => {
   const { dealId } = dealOf();
   const link = newLink('messaging');
@@ -513,11 +499,9 @@ test('превью фото: пять новых фото разом — все 
 
   // M2: имя файла превью — номер записи, номер файла и отпечаток адреса; ночная уборка убирает превью записей,
   // которых больше нет, и превью, у которых адрес файла сменился
-  const { readdirSync, existsSync, writeFileSync } = await import('node:fs');
-  const { join } = await import('node:path');
-  const { uploadDir } = await import('../server/core.js');
-  const { sweepOrphanFiles } = await import('../server/maintenance.js');
-  const dir = join(uploadDir, 'comms-previews');
+  const dir = join(process.env.UPLOAD_DIR, 'comms-previews');
+  // ночную уборку владелец запускает и сам
+  const sweep = () => admin.post('/maintenance/run', {});
   const mine = () =>
     readdirSync(dir)
       .filter(name => name.startsWith(`${id}-`))
@@ -527,27 +511,11 @@ test('превью фото: пять новых фото разом — все 
   const gone = id + 1_000_000;
   writeFileSync(join(dir, `${gone}-0-0123456789ab.jpg`), 'x');
   writeFileSync(join(dir, `${id}-0-0123456789ab.jpg`), 'x');
-  sweepOrphanFiles(db, uploadDir);
+  await sweep();
   assert.equal(existsSync(join(dir, `${gone}-0-0123456789ab.jpg`)), false, 'превью удалённой записи убрано');
   assert.equal(existsSync(join(dir, `${id}-0-0123456789ab.jpg`)), false, 'превью прежнего адреса убрано');
   assert.equal(mine().length, 5, 'живые превью на месте');
   db.prepare('DELETE FROM deal_communications WHERE id=?').run(id);
-  sweepOrphanFiles(db, uploadDir);
+  await sweep();
   assert.deepEqual(mine(), []);
-});
-
-test('во время загрузки таблицы мостик сразу получает 503 с Retry-After', async () => {
-  const { importPool } = await import('../server/import-runtime.js');
-  const link = newLink();
-  mock.method(importPool, 'writing', () => true);
-  try {
-    const started = performance.now();
-    const reply = await bridge(link.token, callBody(newPhone()));
-    assert.equal(reply.status, 503);
-    assert.ok(Number(reply.headers.get('Retry-After')) >= 1);
-    assert.ok(performance.now() - started < 1000, 'ответ без ожидания ворот');
-  } finally {
-    mock.restoreAll();
-  }
-  assert.equal((await bridge(link.token, callBody(newPhone()))).status, 201);
 });

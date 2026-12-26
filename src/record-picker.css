@@ -1,4 +1,4 @@
-/* Выбор контакта или компании с поиском по всей базе (RecordPicker.jsx) */
+/* Выбор контакта или компании с поиском по всей базе (RecordPicker.tsx) */
 .record-picker .pick-menu-list,
 .record-picker.pick-menu-field .pick-menu-list {
   right: auto;

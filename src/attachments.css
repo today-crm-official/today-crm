@@ -123,7 +123,7 @@
   box-shadow: var(--shadow-md);
 }
 /* наклон за курсором и лёгкое увеличение: рамка поворачивается до 7°,
-   фото внутри сдвигается навстречу — глубина; переменные пишет src/thumb-tilt.js. Без мыши и при
+   фото внутри сдвигается навстречу — глубина; переменные пишет src/thumb-tilt.ts. Без мыши и при
    prefers-reduced-motion — как раньше. */
 @media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
   .attachment-thumb {

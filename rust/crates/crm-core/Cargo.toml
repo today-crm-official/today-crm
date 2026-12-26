@@ -1,0 +1,40 @@
+[package]
+name = "crm-core"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+aws-lc-rs.workspace = true
+base64.workspace = true
+chrono.workspace = true
+chrono-tz.workspace = true
+getrandom.workspace = true
+hashlink.workspace = true
+http.workspace = true
+icu_collator.workspace = true
+icu_locale_core.workspace = true
+indexmap.workspace = true
+memchr.workspace = true
+percent-encoding.workspace = true
+regex.workspace = true
+rusqlite = { workspace = true, features = ["bundled", "functions", "trace"] }
+rustix.workspace = true
+ryu-js.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true, features = ["preserve_order"] }
+sha1.workspace = true
+sha2.workspace = true
+scrypt.workspace = true
+subtle.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["sync"] }
+url.workspace = true
+unicode-normalization.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt"] }

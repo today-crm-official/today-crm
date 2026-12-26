@@ -1,12 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { cookieClient, openServer } from './api-harness.mjs';
+import { roleForOld } from './crm-kit.mjs';
 
 // «Отменить»: удаление, перенос (с триггером этапа и историей), массовые действия; только автор, один раз.
 test('«Отменить» возвращает всё как было, один раз и только автору', async () => {
   const { db, base, close } = await openServer('undo');
   const request = cookieClient(base);
-  const { roleForOld } = await import('../server/access/migrate.js');
   const deal = id => db.prepare('SELECT * FROM deals WHERE id=?').get(id);
   const history = id => db.prepare('SELECT COUNT(*) n FROM deal_stage_history WHERE deal_id=?').get(id).n;
   try {

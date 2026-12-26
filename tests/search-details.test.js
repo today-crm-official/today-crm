@@ -1,31 +1,11 @@
 // Поиск без контактных данных (права): телефоны, почты и ники мессенджеров лежат в отдельных
 // строках указателя (contact_details, company_details) и ищутся только с правом see.contact_details; текст примечаний —
-// только с see.notes. Администратор находит то же, что до разделения указателя (правило 6 CLAUDE.md форка): выдача
-// /api/search на большой базе сравнивается с выдачей по строкам прежнего вида (копия построения версии 6).
-import { test, before, after } from 'node:test';
+// только с see.notes.
+import { test, before } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { openSeeded } from './api-harness.mjs';
 
-const dir = mkdtempSync(join(tmpdir(), 'today-search-details-'));
-const path = join(dir, 'crm.db');
-execFileSync(
-  process.execPath,
-  ['scripts/seed-scale.mjs', path, '--deals', '1500', '--pipelines', '3', '--users', '12'],
-  {
-    env: { ...process.env, NODE_ENV: 'test' },
-    stdio: 'pipe',
-  },
-);
-process.env.DATABASE_PATH = path;
-process.env.UPLOAD_DIR = join(dir, 'uploads');
-process.env.NODE_ENV = 'test';
-const { app } = await import('../server/index.js');
-const core = await import('../server/core.js');
-const { indexText } = await import('../server/search-index.js');
-const { db } = core;
+const { db, base } = await openSeeded('search-details', { deals: 1500, pipelines: 3, users: 12 });
 
 const NAME = 'Канарейкин Пётр',
   EMAIL = 'kanareyka@example.test',
@@ -51,7 +31,7 @@ const RIGHTS = [
   'section.base',
 ];
 
-let server, base, admin, F;
+let admin, F;
 const call = async (cookie, method, url, body) => {
   const response = await fetch(base + url, {
     method,
@@ -91,9 +71,6 @@ const person = async rights => {
 };
 
 before(async () => {
-  server = app.listen(0, '127.0.0.1');
-  await new Promise(resolve => server.once('listening', resolve));
-  base = `http://127.0.0.1:${server.address().port}/api`;
   admin = await login('load01@load.test');
   const stage = db.prepare("SELECT id,pipeline_id FROM stages WHERE kind='active' ORDER BY id LIMIT 1").get();
   const field = await call(admin, 'POST', '/custom-fields', {
@@ -132,10 +109,6 @@ before(async () => {
     withDetails: await person(RIGHTS),
     noNotes: await person(RIGHTS.filter(code => code !== 'see.notes')),
   };
-});
-after(() => {
-  server?.close();
-  rmSync(dir, { recursive: true, force: true });
 });
 
 // что нашёл каждый поиск: номера сделок, контактов, задач
@@ -263,108 +236,6 @@ test('без see.notes текст примечания контакта не н�
   assert.ok(shown.deals.includes(F.deal.id), JSON.stringify(shown));
   // контроль: название сделки «Аренда склада» находится и без see.notes
   assert.ok(hidden.deals.includes(F.otherDeal.id), JSON.stringify(hidden));
-});
-
-// указатель прежнего вида (прежнего вида): одна строка на контакт и компанию, с телефонами, почтой и всеми своими полями
-const OLD_FIELDS = {
-  contact: ['name', 'phone', 'work_phone', 'email', 'position', 'tags'],
-  company: ['name', 'phone', 'email', 'website', 'address', 'tags'],
-};
-const oldIndexRows = type =>
-  db
-    .prepare(
-      `SELECT id,${OLD_FIELDS[type].join(',')} FROM ${type === 'contact' ? 'contacts' : 'companies'} WHERE deleted_at IS NULL`,
-    )
-    .all()
-    .map(({ id, ...fields }) => {
-      const custom = db
-        .prepare(
-          "SELECT v.value FROM custom_field_values v JOIN custom_fields f ON f.id=v.field_id WHERE f.entity_type=? AND v.entity_id=? AND v.value<>''",
-        )
-        .pluck()
-        .all(type, id);
-      return [type, id, indexText([...Object.values(fields), ...custom], { keyValues: [fields.name] })];
-    });
-
-test('ответ администратора тот же', async () => {
-  // 20 запросов: из tests/search-speed.speed.js и два, где слова лежат в разных строках указателя
-  const company = db.prepare('SELECT name FROM companies WHERE id=7').pluck().get();
-  const companyWord = company.match(/«([^-]+)-/)[1];
-  const [surname, name] = db.prepare('SELECT name FROM contacts WHERE id=11').pluck().get().split(' ');
-  const phone = db.prepare("SELECT phone FROM contacts WHERE phone<>'' LIMIT 1").pluck().get();
-  const email = db.prepare("SELECT email FROM contacts WHERE email<>'' LIMIT 1").pluck().get();
-  const own = db.prepare('SELECT phone,email FROM contacts WHERE id=11').get();
-  const swap = {
-    к: 'r',
-    е: 't',
-    д: 'l',
-    р: 'h',
-    о: 'j',
-    а: 'f',
-    н: 'y',
-    м: 'v',
-    и: 'b',
-    л: 'k',
-    в: 'd',
-    с: 'c',
-    т: 'n',
-  };
-  const queries = [
-    companyWord,
-    companyWord.slice(0, -1) + 'ы',
-    [...companyWord.toLowerCase()].map(c => swap[c] ?? c).join(''),
-    surname,
-    `${name} ${surname}`,
-    surname.slice(0, 2),
-    phone.slice(0, 6),
-    phone.replace(/\D/g, '').slice(-4),
-    'Сделка 12',
-    '1234',
-    'zzzz',
-    phone,
-    `+7 (${phone.replace(/\D/g, '').slice(1, 4)}) ${phone.replace(/\D/g, '').slice(4, 7)}`,
-    email.slice(0, 9),
-    `${companyWord}-1`,
-    `${name} ${surname.slice(0, 2)}`,
-    'Сделка 1',
-    'опт',
-    `${surname} ${(own.phone || phone).replace(/\D/g, '').slice(-7)}`,
-    `${name} ${(own.email || email).split('@')[0]}`,
-  ];
-  const answers = async () => {
-    const out = [];
-    for (const q of queries)
-      for (const extra of ['&limit=50', '&limit=50&kind=contacts', '&limit=50&kind=companies'])
-        out.push([q + extra, await call(admin, 'GET', `/search?q=${encodeURIComponent(q)}${extra}`)]);
-    return out;
-  };
-  const now = await answers();
-  // тот же поиск по указателю прежнего вида: строки контактов и компаний — с телефонами и почтой (копия построения
-  // версии 6). Администратор ищет строку данных — в неё и в строку записи кладём строку прежнего вида
-  db.transaction(() => {
-    const put = db.prepare('INSERT OR REPLACE INTO search_index (entity_type,entity_id,text) VALUES (?,?,?)');
-    for (const type of ['contact', 'company'])
-      for (const [, id, text] of oldIndexRows(type)) {
-        put.run(type, id, text);
-        put.run(`${type}_details`, id, text);
-      }
-    // отметка одной сделки: пересчёт индекса обновит словарь опечаток (строка сделки та же, что прежде)
-    db.prepare("INSERT INTO search_dirty (entity_type,entity_id) VALUES ('deal',?)").run(F.deal.id);
-  })();
-  try {
-    const was = await answers();
-    let compared = 0;
-    for (const [i, [url, got]] of now.entries()) {
-      assert.deepEqual(got, was[i][1], url);
-      compared += got.totals.deals + got.totals.contacts + got.totals.companies;
-    }
-    assert.ok(compared > 1000, `запросы что-то находят: ${compared}`);
-  } finally {
-    // указатель — снова нового вида
-    db.prepare("INSERT OR IGNORE INTO search_dirty (entity_type,entity_id) SELECT 'contact',id FROM contacts").run();
-    db.prepare("INSERT OR IGNORE INTO search_dirty (entity_type,entity_id) SELECT 'company',id FROM companies").run();
-    core.searchIndex.refresh();
-  }
 });
 
 test('поле переименовали в мессенджер — его значения ищутся только с правом видеть контакты', async () => {

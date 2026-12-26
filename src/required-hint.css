@@ -1,4 +1,4 @@
-/* Обязательные поля (src/required.js). Пустое поле выглядит обычно. Нажали «Сохранить», а оно
+/* Обязательные поля (src/required.ts). Пустое поле выглядит обычно. Нажали «Сохранить», а оно
    пустое, — класс is-missing: розовая рамка и розовая подсказка обычным начертанием; курсор в поле её прячет. */
 input.is-missing.is-missing:placeholder-shown,
 textarea.is-missing.is-missing:placeholder-shown,

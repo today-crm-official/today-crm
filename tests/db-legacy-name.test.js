@@ -1,53 +1,53 @@
-// Прежнее имя файла базы (opencrm.db): сервер с DATABASE_PATH …/today-crm.db принимает старый файл
-// вместе с журналом WAL и ничего не теряет (server/db.js, adoptLegacyDb).
+// Прежнее имя файла базы (opencrm.db): сервер с DATABASE_PATH …/today-crm.db принимает старый файл вместе с журналом WAL
+// и ничего не теряет. Оборванное переименование и чужие имена — rust/crates/crm-core/src/schema/tests.rs.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import Database from 'better-sqlite3';
-import { adoptLegacyDb } from '../server/db.js';
+import { createDb, Database } from './crm-kit.mjs';
 
-const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'db-legacy-'));
+const tmp = t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'db-legacy-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+};
 
-test('opencrm.db с несброшенным WAL становится today-crm.db, строки из журнала на месте', () => {
-  const dir = tmp();
-  const old = path.join(dir, 'opencrm.db');
-  const writer = new Database(old);
+test('opencrm.db с несброшенным WAL становится today-crm.db, строки из журнала на месте', t => {
+  const old = path.join(tmp(t), 'opencrm.db');
+  const writer = createDb(old);
   writer.pragma('journal_mode = WAL');
   writer.pragma('wal_autocheckpoint = 0');
-  writer.exec("CREATE TABLE t (v TEXT); INSERT INTO t VALUES ('из журнала')");
+  writer.prepare("INSERT INTO companies (name) VALUES ('из журнала')").run();
   // копия файлов, пока писатель держит WAL: как после сбоя, без сброса журнала в базу
-  const crashed = path.join(tmp(), 'opencrm.db');
+  const crashed = path.join(tmp(t), 'opencrm.db');
   for (const suffix of ['', '-wal', '-shm']) fs.copyFileSync(old + suffix, crashed + suffix);
   writer.close();
+  assert.ok(fs.statSync(crashed + '-wal').size > 0, 'журнал не сброшен');
 
   const target = path.join(path.dirname(crashed), 'today-crm.db');
-  assert.equal(adoptLegacyDb(target), true);
+  const names = () => {
+    const db = createDb(target);
+    const found = db.prepare('SELECT name FROM companies').pluck().all();
+    db.close();
+    return [found, db.notes];
+  };
+  const [first, notes] = names();
+  assert.deepEqual(first, ['из журнала']);
+  assert.match(notes, /opencrm\.db переименована/);
   assert.equal(fs.existsSync(crashed), false);
   assert.equal(fs.existsSync(crashed + '-wal'), false);
-  const db = new Database(target);
-  assert.equal(db.prepare('SELECT v FROM t').pluck().get(), 'из журнала');
-  db.close();
   // второй запуск ничего не трогает
-  assert.equal(adoptLegacyDb(target), false);
+  const [second, quiet] = names();
+  assert.deepEqual(second, ['из журнала']);
+  assert.doesNotMatch(quiet, /переименована/);
 });
 
-test('есть today-crm.db — старый файл не трогается; другое имя базы — тоже', () => {
-  const dir = tmp();
+test('есть today-crm.db — старый файл не трогается', t => {
+  const dir = tmp(t);
   fs.writeFileSync(path.join(dir, 'opencrm.db'), 'старая');
-  fs.writeFileSync(path.join(dir, 'today-crm.db'), 'новая');
-  assert.equal(adoptLegacyDb(path.join(dir, 'today-crm.db')), false);
+  const target = path.join(dir, 'today-crm.db');
+  new Database(target).close();
+  createDb(target).close();
   assert.equal(fs.readFileSync(path.join(dir, 'opencrm.db'), 'utf8'), 'старая');
-  assert.equal(adoptLegacyDb(path.join(dir, 'demo.db')), false);
-  assert.equal(fs.existsSync(path.join(dir, 'opencrm.db')), true);
-});
-
-test('оборванное переименование (журнал уже перенесён, база ещё нет) доводится до конца', () => {
-  const dir = tmp();
-  fs.writeFileSync(path.join(dir, 'opencrm.db'), 'база');
-  fs.writeFileSync(path.join(dir, 'today-crm.db-wal'), 'журнал');
-  assert.equal(adoptLegacyDb(path.join(dir, 'today-crm.db')), true);
-  assert.equal(fs.readFileSync(path.join(dir, 'today-crm.db'), 'utf8'), 'база');
-  assert.equal(fs.readFileSync(path.join(dir, 'today-crm.db-wal'), 'utf8'), 'журнал');
 });

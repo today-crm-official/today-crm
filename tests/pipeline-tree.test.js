@@ -11,7 +11,7 @@ import {
   anchorIndex,
   favoriteList,
   moveId,
-} from '../src/pipeline-tree.js';
+} from '../src/pipeline-tree.ts';
 
 const P = (id, sort_order, group_id = null, archived_at = null) => ({
   id,
@@ -121,7 +121,7 @@ test('избранное: рабочие воронки в порядке отм
 });
 
 test('reportPickSections: избранное, воронки и группы в порядке меню, архив последним; order без повторов', async () => {
-  const { reportPickSections } = await import('../src/pipeline-tree.js');
+  const { reportPickSections } = await import('../src/pipeline-tree.ts');
   const { sections, order } = reportPickSections(pipelines, groups, [5, 6, 1]);
   assert.deepEqual(
     sections.map(s => [s.kind, s.pipelines.map(p => p.id)]),

@@ -460,7 +460,7 @@ body.board-dragging #root {
     animation-duration: 0.01s;
   }
 }
-/* колонка «Входящие» на доске (main.jsx) — жила в стилях экрана «Входящие», который грузится отдельно */
+/* колонка «Входящие» на доске (main.tsx) — жила в стилях экрана «Входящие», который грузится отдельно */
 .inbox-column-head {
   border-bottom-color: var(--line);
 }

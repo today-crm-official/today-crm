@@ -2,17 +2,18 @@
 // today CRM: второй проход локализации. Оборачивает в t() оставшиеся русские строки кода, кроме данных.
 // Данные — строки, которые где-то сравниваются (=== !== case), проверяются (includes, startsWith, has…), служат ключами
 // объектов или стоят в списках только из русских строк (типы задач и т. п.): в базе они по-русски, их переводят только
-// при показе — t(значение). Файлы-справочники данных (task-types.js) не трогаем.
+// при показе — t(значение). Файлы-справочники данных (task-types.ts) не трогаем.
 //   node scripts/i18n-wrap-rest.mjs --data      — показать найденные данные
-//   node scripts/i18n-wrap-rest.mjs             — переписать src/*.jsx и src/*.js
+//   node scripts/i18n-wrap-rest.mjs             — переписать src/*.{js,jsx,ts,tsx}
 import { readFileSync, writeFileSync, readdirSync } from 'node:fs';
-import { parseSync, traverse } from '@babel/core';
+import { traverse } from '@babel/core';
+import { parse } from './i18n-parse.mjs';
 
 const RU = /[А-Яа-яЁё]/;
 const dir = new URL('../src/', import.meta.url).pathname;
-const SKIP_FILES = new Set(['i18n.js', 'task-types.js']);
+const SKIP_FILES = new Set(['i18n.ts', 'task-types.ts']);
 const files = readdirSync(dir)
-  .filter(n => /\.(jsx?)$/.test(n) && !SKIP_FILES.has(n))
+  .filter(n => /\.[jt]sx?$/.test(n) && !SKIP_FILES.has(n))
   .map(n => dir + n);
 const CHECK_CALLS = new Set([
   'includes',
@@ -47,15 +48,6 @@ const NO_WRAP_CALLS = new Set([
   'querySelector',
 ]);
 const quote = s => `'${s.replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\n/g, '\\n')}'`;
-const parse = (code, file) =>
-  parseSync(code, {
-    filename: file,
-    babelrc: false,
-    configFile: false,
-    sourceType: 'module',
-    parserOpts: { plugins: ['jsx'] },
-  });
-
 // 1. данные
 const DATA = new Set();
 const lit = n => (n?.type === 'StringLiteral' && RU.test(n.value) ? n.value : null);
@@ -100,7 +92,7 @@ for (const file of files) {
   });
   const T = /import \{[^}]*\bt as tr\b/.test(code)
     ? 'tr'
-    : /import \{[^}]*\bt\b[^}]*\} from '\.\/i18n\.js'/.test(code)
+    : /import \{[^}]*\bt\b[^}]*\} from '\.\/i18n\.ts'/.test(code)
       ? 't'
       : shadow
         ? 'tr'
@@ -108,6 +100,7 @@ for (const file of files) {
   const edits = [];
   const blocked = p => {
     const parent = p.parentPath;
+    if (p.findParent(node => node.isTSType())) return true;
     if (parent.isImportDeclaration() || parent.isExportAllDeclaration() || parent.isExportNamedDeclaration())
       return true;
     if (parent.isObjectProperty() && p.key === 'key') return true;
@@ -151,19 +144,19 @@ for (const file of files) {
     out = out.slice(0, s) + text + out.slice(e);
     lastStart = s;
   }
-  if (!/from '\.\/i18n\.js'/.test(out)) {
+  if (!/from '\.\/i18n\.ts'/.test(out)) {
     const first = out.search(/^import /m);
-    const line = T === 'tr' ? "import { t as tr } from './i18n.js';\n" : "import { t } from './i18n.js';\n";
+    const line = T === 'tr' ? "import { t as tr } from './i18n.ts';\n" : "import { t } from './i18n.ts';\n";
     out = first >= 0 ? out.slice(0, first) + line + out.slice(first) : line + out;
-  } else if (T === 't' && !/import \{[^}]*\bt\b[^}]*\} from '\.\/i18n\.js'/.test(out)) {
+  } else if (T === 't' && !/import \{[^}]*\bt\b[^}]*\} from '\.\/i18n\.ts'/.test(out)) {
     out = out.replace(
-      /import \{([^}]*)\} from '\.\/i18n\.js';/,
-      (m, g) => `import {${g.trimEnd()}, t } from './i18n.js';`,
+      /import \{([^}]*)\} from '\.\/i18n\.ts';/,
+      (m, g) => `import {${g.trimEnd()}, t } from './i18n.ts';`,
     );
   } else if (T === 'tr' && !/\bt as tr\b/.test(out)) {
     out = out.replace(
-      /import \{([^}]*)\} from '\.\/i18n\.js';/,
-      (m, g) => `import {${g.trimEnd()}, t as tr } from './i18n.js';`,
+      /import \{([^}]*)\} from '\.\/i18n\.ts';/,
+      (m, g) => `import {${g.trimEnd()}, t as tr } from './i18n.ts';`,
     );
   }
   writeFileSync(file, out);

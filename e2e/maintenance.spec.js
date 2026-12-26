@@ -4,12 +4,20 @@ import { WIDE } from './board.js';
 
 test('обслуживание: шкала диска и сжатие картинок с расписанием и запуском сейчас', async ({ page, api }) => {
   await page.setViewportSize(WIDE);
+  // тестовый сервер считает место от лимита компании (scripts/e2e-server.mjs): показываем диск обычной установки
+  await page.route('**/api/maintenance', async route => {
+    if (route.request().method() !== 'GET') return route.continue();
+    const response = await route.fetch();
+    const json = await response.json();
+    Object.assign(json.now, { company_disk: false, disk_total: 100 * 1024 ** 3, disk_free: 60 * 1024 ** 3 });
+    await route.fulfill({ response, json });
+  });
   await page.goto('/settings');
   await openSettingsSection(page, 'Обслуживание');
   await expect(page.getByRole('heading', { name: 'Диск сервера' })).toBeVisible();
   const meter = page.getByRole('meter', { name: 'Диск сервера' });
   await expect(meter).toBeVisible();
-  expect(Number(await meter.getAttribute('aria-valuenow'))).toBeGreaterThan(0);
+  await expect(meter).toHaveAttribute('aria-valuenow', '40');
   await expect(page.getByText(/Занято .* из .* ГБ/)).toBeVisible();
 
   await expect(page.getByRole('heading', { name: 'Сжатие картинок' })).toBeVisible();
@@ -23,6 +31,8 @@ test('обслуживание: шкала диска и сжатие карти
   await expect(page.getByLabel('День недели сжатия')).toHaveCount(0);
   await page.getByRole('button', { name: 'Включить' }).click();
   await expect.poll(async () => (await api.get('/api/maintenance')).compress.settings.enabled).toBe(true);
+  // запрос раздела мог ещё идти: подмена не должна читать ответ после конца теста
+  await page.unrouteAll({ behavior: 'ignoreErrors' });
 });
 
 test('облако: вместо диска узла виден лимит компании и предупреждение', async ({ page }) => {

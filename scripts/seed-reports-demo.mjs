@@ -11,10 +11,8 @@
 // этапов и переписка пишутся напрямую, поэтому на время заливки триггеры истории этапов снимаются и потом возвращаются.
 import { existsSync } from 'node:fs';
 import { randomBytes, scryptSync } from 'node:crypto';
-import { createDb } from '../server/db.js';
-import { roleForOld } from '../server/access/migrate.js';
-import { createTriggerTables } from '../server/triggers.js';
-import { setReportRoles } from '../server/reports.js';
+import { openCrm } from './lib/crm.mjs';
+import { builtinRole, staffRole } from './lib/roles.mjs';
 
 const args = process.argv.slice(2);
 const path = args.find((a, i) => !a.startsWith('--') && !['--months', '--seed', '--lang'].includes(args[i - 1]));
@@ -66,18 +64,21 @@ const hash = password => {
   return `${salt}:${scryptSync(password, salt, 64).toString('hex')}`;
 };
 
-const db = createDb(path);
-createTriggerTables(db);
+const db = openCrm(path);
 db.exec('DROP TRIGGER IF EXISTS trg_deal_stage_insert; DROP TRIGGER IF EXISTS trg_deal_stage_update;');
 const now = Date.now(),
   start = now - months * 30 * DAY;
 
 // ── люди: директор и три менеджера с разным стилем ──
-// роль — по прежнему полю role (администратор или сотрудник без запретов), тем же переносом, что при первом запуске
 const user = (name, email, role) =>
   db
     .prepare('INSERT INTO users (name,email,password_hash,role_id) VALUES (?,?,?,?)')
-    .run(name, email, hash('demo-only-' + randomBytes(6).toString('hex')), roleForOld(db, { role })).lastInsertRowid;
+    .run(
+      name,
+      email,
+      hash('demo-only-' + randomBytes(6).toString('hex')),
+      role === 'admin' ? builtinRole(db, 'owner') : staffRole(db),
+    ).lastInsertRowid;
 const director = user(say('Светлана Директорова', 'Susan Hale', 'Snežana Petrović'), 'director@demo.example', 'admin');
 const managers = coffee
   ? [
@@ -303,7 +304,7 @@ const fullName = (name, surname) => `${name} ${L === 'ru' && female.has(name) ? 
 const companyIds = companies.map(
   name => db.prepare('INSERT INTO companies (name) VALUES (?)').run(name).lastInsertRowid,
 );
-// телефоны не повторяются: одинаковый номер у двух контактов — дубль, его отменит защита (server/duplicate-guard.js).
+// телефоны не повторяются: одинаковый номер у двух контактов — дубль, его отменит защита (триггеры схемы).
 // Число контактов зависит от сегодняшней даты, поэтому совпадение случайных номеров возможно в любой день
 const usedPhones = new Set();
 const phone = () => {
@@ -330,15 +331,9 @@ function pipeline(name, order, stages) {
       role,
     };
   });
-  setReportRoles(
-    db,
-    pid,
-    Object.fromEntries(
-      Object.values(ids)
-        .filter(s => s.role)
-        .map(s => [s.id, s.role]),
-    ),
-  );
+  // «ключевые этапы» отчётов: первое касание, пинг, лид ответил, КП, встреча
+  const key = db.prepare('INSERT INTO report_stage_roles (stage_id,role) VALUES (?,?)');
+  for (const stage of Object.values(ids)) if (stage.role) key.run(stage.id, stage.role);
   return { pid, ids };
 }
 const inbound = pipeline(coffee ? say('Новые клиенты', 'New clients', 'Novi klijenti') : 'ДЕМО: ВХОДЯЩИЕ ЗАЯВКИ', 0, [
@@ -407,7 +402,7 @@ const insTask = db.prepare(
 const insNote = db.prepare('INSERT INTO notes (deal_id,user_id,body,created_at) VALUES (?,?,?,?)');
 let counts = { deals: 0, comms: 0, tasks: 0 };
 // суммы окна отчётов: рубли, доллары (машины $1 500–7 500, зерно $375–1 500) или динары; валюта — настройкой установки,
-// её берут карточки «Директору» (server/reports.js), а браузер выбирает ту же по языку (src/money.js)
+// её берут карточки «Директору» (отчёты сервера), а браузер выбирает ту же по языку (src/money.ts)
 const PRICE = say(1000, 25, 1200);
 if (coffee)
   db.prepare('INSERT OR REPLACE INTO app_settings (key,value) VALUES (?,?)').run('currency', say('RUB', 'USD', 'RSD'));
@@ -424,7 +419,7 @@ const tBetween = (a, b) => a + trnd() * (b - a),
   tChance = p => trnd() < p;
 const overdueRate = coffee ? [0.12, 0.55, 0.1] : [0.12, 0.45, 0.28]; // по порядку в managers
 const nextTask = {
-  // тип задачи в базе всегда по-русски (src/task-types.js), подпись переводит интерфейс; текст — на языке данных
+  // тип задачи в базе всегда по-русски (src/task-types.ts), подпись переводит интерфейс; текст — на языке данных
   work: ['Связаться', say('Уточнить задачу клиента', 'Clarify what the client needs', 'Razjasniti šta klijentu treba')],
   need: ['КП', say('Подготовить КП', 'Prepare a proposal', 'Pripremiti ponudu')],
   offer: ['Связаться', say('Обсудить КП', 'Discuss the proposal', 'Razgovarati o ponudi')],
@@ -734,8 +729,7 @@ insNote.run(
 );
 db.close();
 // вернуть триггеры истории этапов
-const again = createDb(path);
-again.close();
+openCrm(path).close();
 console.log(
   JSON.stringify({
     path,

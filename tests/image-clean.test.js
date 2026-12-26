@@ -1,15 +1,42 @@
-// Пересохранение картинок: от присланного файла остаются только пиксели. «Двойник» PNG+HTML,
-// приписанный в конец скрипт, текстовые блоки и EXIF исчезают; фото с камеры поворачивается по отметке EXIF;
-// испорченные и огромные картинки отклоняются, не роняя сервер.
+// Пересохранение картинок: от присланного файла остаются только пиксели. «Двойник» PNG+HTML, приписанный в конец
+// скрипт, текстовые блоки и EXIF исчезают; фото с камеры поворачивается по отметке EXIF; испорченные и огромные
+// картинки отклоняются, не роняя сервер. Кодеки и очередь — rust/crates/crm-server/src/picture.rs.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import zlib from 'node:zlib';
-import { cleanImage, imageKind, imageQueue, MAX_WORKERS } from '../server/image-clean.js';
+import { startServer } from './access-helpers.mjs';
 
 const require = createRequire(import.meta.url);
 const { PNG } = require('../vendor/pngjs-7.0.0/lib/png.js');
 const jpeg = require('../vendor/jpeg-js-0.4.4/index.js');
+
+const { db, base, owner, newPipeline, newDeal } = await startServer('image-clean');
+const deal = newDeal('Картинки', (await newPipeline('Картинки')).active, 1);
+
+const upload = async (bytes, name = 'картинка.png', type = 'image/png') => {
+  const answer = await fetch(`${base}/attachments/deal/${deal}`, {
+    method: 'POST',
+    headers: {
+      Cookie: owner,
+      'Content-Type': 'application/octet-stream',
+      'x-file-name': encodeURIComponent(name),
+      'x-file-type': type,
+    },
+    body: bytes,
+  });
+  return { status: answer.status, body: await answer.json() };
+};
+// загрузить и скачать обратно: { mime, buffer }
+async function clean(bytes, name, type) {
+  const { status, body } = await upload(bytes, name, type);
+  assert.equal(status, 201, JSON.stringify(body));
+  const row = db.prepare('SELECT mime_type,byte_size FROM attachments WHERE id=?').get(body.id);
+  const file = await fetch(`${base}/attachments/${body.id}/download`, { headers: { Cookie: owner } });
+  const buffer = Buffer.from(await file.arrayBuffer());
+  assert.equal(row.byte_size, buffer.length);
+  return { mime: row.mime_type, buffer };
+}
 
 const makePng = (width, height, paint) => {
   const png = new PNG({ width, height });
@@ -35,8 +62,7 @@ test('PNG: пиксели те же, приписанный HTML и тексто
     red.subarray(iend),
     Buffer.from('<html><script>alert(2)</script></html>'),
   ]);
-  assert.equal(imageKind(evil), 'png');
-  const out = await cleanImage(evil);
+  const out = await clean(evil);
   assert.equal(out.mime, 'image/png');
   assert.ok(!out.buffer.includes('script'));
   const back = PNG.sync.read(out.buffer);
@@ -56,34 +82,45 @@ test('JPEG: EXIF стирается, фото поворачивается по 
   const app1 = Buffer.concat([Buffer.from([0xff, 0xe1, 0, 0]), payload]);
   app1.writeUInt16BE(payload.length + 2, 2);
   const photo = Buffer.concat([plain.subarray(0, 2), app1, plain.subarray(2)]);
-  const out = await cleanImage(photo);
+  const out = await clean(photo, 'фото.jpg', 'image/jpeg');
   assert.equal(out.mime, 'image/jpeg');
-  assert.deepEqual([out.width, out.height], [2, 4]);
   assert.ok(!out.buffer.includes('Exif') && !out.buffer.includes('GPS'));
   const back = jpeg.decode(out.buffer, { useTArray: true });
+  assert.deepEqual([back.width, back.height], [2, 4]);
   // после поворота верх белый, низ чёрный
   assert.ok(back.data[0] > 200 && back.data[3 * 2 * 4] < 60);
 });
 
 test('не картинка, испорченная и огромная — отказ без падения', async () => {
-  assert.equal(imageKind(Buffer.from('<svg onload="alert(1)"></svg>')), null);
-  await assert.rejects(cleanImage(Buffer.from('<html>не картинка</html>')));
+  const files = () => db.prepare('SELECT count(*) FROM attachments').pluck().get();
+  const before = files();
   const broken = makePng(8, 8, () => [0, 0, 0, 255]);
   broken.fill(0x41, 40, 60);
-  await assert.rejects(cleanImage(broken), /повреждена/);
   const huge = makePng(1, 1, () => [0, 0, 0, 255]);
   huge.writeUInt32BE(100000, 16);
   huge.writeUInt32BE(100000, 20);
-  await assert.rejects(cleanImage(huge), /слишком большая/);
+  for (const [what, bytes] of [
+    ['испорченная', broken],
+    ['огромная', huge],
+  ]) {
+    const { status, body } = await upload(bytes);
+    assert.equal(status, 400, what);
+    assert.match(body.error, /повреждена|слишком большая/, what);
+  }
+  assert.equal(files(), before);
+  // тип решает содержимое, а не слова браузера: HTML под видом картинки в браузере не откроется
+  const { status, body } = await upload(Buffer.from('<svg onload="alert(1)"></svg>'));
+  if (status === 201) {
+    const view = await fetch(`${base}/attachments/${body.id}/view`, { headers: { Cookie: owner } });
+    assert.doesNotMatch(view.headers.get('content-type') ?? '', /^image\/|html|svg/);
+  } else assert.equal(status, 400);
 });
 
-test('очередь: не больше двух потоков сразу, остальные ждут своей очереди', async () => {
+test('очередь: шесть картинок сразу — обработаны все', async () => {
   const png = makePng(64, 64, (x, y) => [x * 4, y * 4, 0, 255]);
-  let peak = 0;
-  const watch = setInterval(() => (peak = Math.max(peak, imageQueue().active)), 1);
-  const results = await Promise.all(Array.from({ length: 6 }, () => cleanImage(png)));
-  clearInterval(watch);
-  assert.equal(results.length, 6);
-  assert.ok(peak <= MAX_WORKERS, `одновременно ${peak}`);
-  assert.deepEqual(imageQueue(), { active: 0, waiting: 0 });
+  const answers = await Promise.all(Array.from({ length: 6 }, () => upload(png)));
+  assert.deepEqual(
+    answers.map(answer => answer.status),
+    Array(6).fill(201),
+  );
 });

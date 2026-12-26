@@ -1,10 +1,9 @@
-// today CRM: обход GET-маршрутов сервера, как их зовёт интерфейс. Список маршрутов берётся из кода
-// (app.get в server/), поэтому новый маршрут попадает в обход сам. Нужен сторожу планов запросов
+// today CRM: обход GET-маршрутов сервера, как их зовёт интерфейс. Список маршрутов берётся
+// из объявлений прав (tests/access-declarations.json), поэтому новый маршрут попадает в обход сам. Нужен сторожу планов запросов
 // (tests/query-plans.test.js) и замеру времени маршрутов на большой базе (scripts/load/route-times.mjs).
-import { readFileSync, readdirSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { readFileSync } from 'node:fs';
 
-const root = new URL('../..', import.meta.url).pathname;
+const DECLARATIONS = new URL('../../tests/access-declarations.json', import.meta.url);
 
 // чем подставить параметр маршрута; null — маршрут вне обхода (причина рядом). Новый маршрут с другим параметром —
 // строка здесь, иначе сторож падает
@@ -21,6 +20,8 @@ export const PARAMS = {
   '/api/v1/deals/:id': ids => ids.deal,
   '/api/v4/leads/:id': ids => ids.deal,
   '/api/v4/leads/pipelines/:id': ids => ids.pipeline,
+  '/api/v4/contacts/:id': ids => ids.contact,
+  '/api/v4/companies/:id': ids => ids.company,
   '/api/v4/users/:id': ids => ids.user,
   '/api/attachments/:id': () => null, // файлы: чтение файла, к базе — один запрос по номеру
   '/api/integrations/webhooks/:id': () => null, // вебхуков в тестовой базе нет
@@ -44,8 +45,6 @@ export const SKIP = [
   ['/api/reports/journal/summary', 'сводка журнала — в потоке, как отчёт'],
   ['/api/report-rows', 'строки отчёта — из готового отчёта'],
   ['/api/search', 'поиск — в потоке, tests/search-speed.test.js'],
-  ['/api/_load/metrics', 'замеры нагрузочного теста'],
-  ['/{*path}', 'страница приложения, без базы'],
 ];
 
 // варианты, которыми пользуется интерфейс: фильтры, сортировки, поиск в списках, вкладки карточек
@@ -76,20 +75,14 @@ export const EXTRA = ids => [
   `/api/access-history?type=user&id=${ids.user}`,
 ];
 
-const walk = dir =>
-  readdirSync(dir).flatMap(name => {
-    const path = join(dir, name);
-    return statSync(path).isDirectory() ? walk(path) : name.endsWith('.js') ? [path] : [];
-  });
-
-export const serverRoutes = () =>
-  [
-    ...new Set(
-      walk(join(root, 'server')).flatMap(file =>
-        [...readFileSync(file, 'utf8').matchAll(/app\.get\(\s*'([^']+)'/g)].map(m => m[1]),
-      ),
-    ),
-  ].sort();
+// строка объявления: «GET /api/deals/:id → signed»
+export const serverRoutes = () => [
+  ...new Set(
+    JSON.parse(readFileSync(DECLARATIONS, 'utf8'))
+      .filter(line => line.startsWith('GET '))
+      .map(line => line.slice(4).split(' → ')[0]),
+  ),
+];
 
 // адреса обхода для сотрудника; missing — маршруты с параметром без подстановки
 export function tourPaths(ids) {

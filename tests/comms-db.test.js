@@ -1,16 +1,16 @@
 // Звонки и переписка из интеграций: новые колонки deal_communications,
 // deal_id необязателен (звонок живёт при заявке «Входящих» до её принятия), таблицы integration_links и channel_peers.
-// Пересборка таблицы в server/db.js не должна терять строки, индексы и триггеры старой базы
+// Пересборка таблицы при запуске не должна терять строки, индексы и триггеры старой базы
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import Database from 'better-sqlite3';
-import { createDb } from '../server/db.js';
-import { SCHEMA } from '../server/schema.js';
-import { dealParams } from '../src/deal-query.js';
+import Database from '../scripts/lib/sqlite.mjs';
+
+import { dealParams } from '../src/deal-query.ts';
 import { cookieClient, openServer } from './api-harness.mjs';
+import { createDb, schemaPart } from './crm-kit.mjs';
 
 const withFolder = run => {
   const folder = mkdtempSync(join(tmpdir(), 'today-crm-comms-'));
@@ -21,11 +21,11 @@ const withFolder = run => {
   }
 };
 
-// база прежней версии: таблица из schema.js, колонки attachments_json и important, как их добавлял прежний запуск,
+// база прежней версии: таблица первой версии, колонки attachments_json и important, как их добавлял прежний запуск,
 // свой триггер на таблице (как триггеры поиска) и строки переписки
 function legacyDb(path) {
   const old = new Database(path);
-  old.exec(SCHEMA);
+  old.exec(schemaPart('base'));
   old.exec(`ALTER TABLE deal_communications ADD COLUMN attachments_json TEXT NOT NULL DEFAULT '[]';
     ALTER TABLE deal_communications ADD COLUMN important INTEGER NOT NULL DEFAULT 0 CHECK(important IN (0,1));
     CREATE TABLE comm_marks (comm_id INTEGER NOT NULL);
@@ -217,7 +217,7 @@ test('comms-db: старая переписка не новая, новое вх
     }
   }));
 
-// лента и окно чата листают переписку сделки страницами, карточка берёт последнее касание (server/core.js):
+// лента и окно чата листают переписку сделки страницами, карточка берёт последнее касание :
 // поиск по индексу без сортировки во временном B-дереве
 test('comms-db: переписка сделки страницами по индексу (deal_id, id)', () => {
   const db = createDb(':memory:');

@@ -4,8 +4,8 @@
 // выполненные задачи с результатом, правки бюджета и источника; у открытых сделок — просроченные, сегодняшние
 // и предстоящие задачи. Только вымышленные данные. Запускается только для демо (public-demo.mjs), e2e-база не меняется.
 //   node scripts/demo-life.mjs <демо-база.db> [--seed 7]
-import { createDb } from '../server/db.js';
-import { splitName } from '../server/person-name.js';
+import { spawnSync } from 'node:child_process';
+import { openCrm, serverBinary } from './lib/crm.mjs';
 
 const args = process.argv.slice(2);
 const path = args.find(a => !a.startsWith('--'));
@@ -97,7 +97,7 @@ const results = [
 const sources = ['Сайт', 'Рекомендация', 'Холодный звонок', 'Выставка', 'Telegram'];
 const money = n => `${new Intl.NumberFormat('ru-RU').format(n)} ₽`;
 
-const db = createDb(path);
+const db = openCrm(path);
 const now = Date.now();
 
 // Воронка «ДЕМО: ВХОДЯЩИЕ ЗАЯВКИ»: в этих этапах — столько сделок, самые свежие; остальные
@@ -327,16 +327,12 @@ let seen = 0;
     }
   })();
 })();
-// имя и фамилия отдельно, как на боевой после scripts/split-contact-names.mjs
-(() => {
-  const put = db.prepare('UPDATE contacts SET first_name=?,last_name=? WHERE id=?');
-  db.transaction(() => {
-    for (const c of db.prepare("SELECT id,name FROM contacts WHERE last_name='' AND first_name=name").all()) {
-      const s = splitName(c.name);
-      if (s.sure && s.last) put.run(s.first, s.last, c.id);
-    }
-  })();
-})();
+db.close();
+// имя и фамилия отдельно, как на боевой: раскладывает та же команда, что у администратора
+const split = spawnSync(serverBinary(), ['split-contact-names', path, '--apply'], {
+  stdio: ['ignore', 'ignore', 'inherit'],
+});
+if (split.status !== 0) process.exit(1);
 console.log(
   `Демо оживлено: ${deals.length} сделок, добавлено ${added} событий и задач, ${seen} минут в CRM, ${checked} отмеченных пунктов чек-листов`,
 );

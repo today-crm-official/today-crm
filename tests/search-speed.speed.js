@@ -1,395 +1,253 @@
-// Поиск на большой базе (скорость): попадания ищет триграммный индекс FTS5 (search_fts), сделки
-// и контакты — по найденным id через индексы, без перебора всех сделок. Ответ /api/search тот же, что у прежнего
-// кода (oldSearch ниже — копия маршрута до переделки, поиск перебором строк индекса; порядок контактов и компаний —
-// совпавшие в названии первыми (кроме запросов со словом без триграмм), название проверяет words_match на JavaScript, а не строка названия индекса), для разных сотрудников,
-// запросов, опечаток, раскладки и фильтров страницы поиска.
+// Поиск на большой базе (rust/crates/crm-core/src/sql/search): попадания даёт триграммный индекс FTS5, а ответ
+// /api/search — тот же, что у простого перебора. Перебор написан здесь отдельно от сервера: слово запроса ищется
+// с начала слов каждой записи, цифры — в любом месте. Сверяются состав, порядок, страницы, поля, фильтры страницы поиска, опечатка,
+// чужая раскладка, телефоны и видимость у ролей с узким охватом.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { cookieClient, openSeeded } from './api-harness.mjs';
+import { scansOf, sqlTrace } from './sql-trace.mjs';
 
-// прежний маршрут /api/search (прежний маршрут); searchMatch — перебор строк индекса. Старые помощники
-// «только свои» (удалены) — здесь же, с прежним смыслом: сравнение идёт у администратора
-// строка записи прежнего вида (до версии 7 указателя): с версии 7 у контакта и компании она — строка данных
-// (contact_details, company_details), строка записи — без телефонов и почты
-const oldType = type => (['contact', 'company'].includes(type) ? `${type}_details` : type);
-const oldRows = (type, searchCond, sq) =>
-  `SELECT entity_id FROM search_index WHERE entity_type='${oldType(type)}' AND ${searchCond(sq)}`;
-// перебор строк индекса нужных типов: если в списке и строка данных записи, строка записи не нужна (в строке данных
-// вся запись)
-const scanHits = (types, searchCond, sq) => {
-  const list = types.filter(type => !types.includes(`${type}_details`));
-  return `SELECT entity_id FROM search_index WHERE entity_type IN (${list.map(t => `'${t}'`).join(',')}) AND ${searchCond(sq)}`;
+const trace = sqlTrace();
+const { db, base } = await openSeeded('search-speed', { deals: 1500, pipelines: 3, users: 12 }, trace.env);
+const enter = async n => {
+  const call = cookieClient(base);
+  await call('/login', 'POST', { email: `load${n}@load.test`, password: 'load-test-only' });
+  return call;
 };
-const ALL_TYPES = [
-  'contact',
-  'company',
-  'deal',
-  'deal_text',
-  'contact_notes',
-  'company_notes',
-  'note',
-  'communication',
-  'task',
-  'contact_details',
-  'company_details',
+const owner = await enter('01');
+const url = (q, extra = '') => `/search?q=${encodeURIComponent(q)}${extra}`;
+
+// слова из самой базы: компания, фамилия и имя контакта, телефон
+const one = (sql, ...args) =>
+  db
+    .prepare(sql)
+    .pluck()
+    .get(...args);
+const companyWord = one('SELECT name FROM companies WHERE id=7').match(/«([^-]+)-/)[1];
+const [surname, name] = one('SELECT name FROM contacts WHERE id=11').split(' ');
+const phone = one("SELECT phone FROM contacts WHERE phone<>'' LIMIT 1");
+const email = one("SELECT email FROM contacts WHERE email<>'' LIMIT 1");
+const digits = text => text.replace(/\D/g, '');
+const LAYOUT = Object.fromEntries(
+  [...'йцукенгшщзхъфывапролджэячсмитьбю'].map((c, i) => [c, "qwertyuiop[]asdfghjkl;'zxcvbnm,."[i]]),
+);
+const typedInLatin = [...companyWord.toLowerCase()].map(c => LAYOUT[c] ?? c).join('');
+
+// ── перебор ──
+const fold = text =>
+  String(text ?? '')
+    .toLocaleLowerCase('ru-RU')
+    .replaceAll('ё', 'е');
+const spaced = text => (fold(text).match(/[\p{L}\p{N}]+/gu) ?? []).join(' ');
+// слова запроса разделяет пробел; знаки внутри слова — пробелы, и такое слово ищется фразой
+const wordsOf = text => text.split(/\s+/).map(spaced).filter(Boolean);
+// варианты запроса, любого достаточно: все слова в любом порядке, а у набранного цифрами — ещё и цифры подряд
+const variants = q => [wordsOf(q), ...(/^[\d\s()+.-]+$/.test(q) && digits(q).length >= 4 ? [[digits(q)]] : [])];
+const has = (text, word) => (/^\d+$/.test(word) ? text.includes(word) : (' ' + text).includes(' ' + word));
+const texts = type =>
+  new Map(
+    db
+      .prepare('SELECT entity_id id,text FROM search_index WHERE entity_type=?')
+      .all(type)
+      .map(r => [r.id, r.text]),
+  );
+const TEXT = { deal: texts('deal'), contact: texts('contact_details'), company: texts('company_details') };
+const suits = (text, q) => variants(q).some(list => list.every(word => has(text, word)));
+const hits = (type, q) => new Set([...TEXT[type]].filter(([, text]) => suits(text, q)).map(([id]) => id));
+const deals = db
+  .prepare(
+    `SELECT d.id,d.name,d.price,d.company_id,d.contact_id,d.owner_id,d.updated_at,s.pipeline_id,p.name pipeline_name,
+      s.name stage_name,s.kind stage_kind,s.color stage_color,c.name contact_name,co.name company_name,u.name owner_name
+    FROM deals d JOIN stages s ON s.id=d.stage_id JOIN pipelines p ON p.id=s.pipeline_id
+      LEFT JOIN users u ON u.id=d.owner_id LEFT JOIN contacts c ON c.id=d.contact_id LEFT JOIN companies co ON co.id=d.company_id
+    WHERE d.deleted_at IS NULL ORDER BY s.kind<>'active',d.updated_at DESC,d.id DESC`,
+  )
+  .all();
+const contacts = db
+  .prepare(
+    `SELECT c.id,c.name,c.position,c.phone,c.email,c.company_id,co.name company_name FROM contacts c
+      LEFT JOIN companies co ON co.id=c.company_id WHERE c.deleted_at IS NULL ORDER BY c.name COLLATE NOCASE,c.id`,
+  )
+  .all();
+const companies = db
+  .prepare('SELECT id,name,phone,email,website FROM companies WHERE deleted_at IS NULL ORDER BY name COLLATE NOCASE,id')
+  .all();
+const linked = new Map();
+for (const { deal_id, contact_id } of db.prepare('SELECT deal_id,contact_id FROM deal_contacts').all())
+  linked.set(deal_id, [...(linked.get(deal_id) ?? []), contact_id]);
+
+const pick = (row, keys) => Object.fromEntries(keys.map(key => [key, row[key]]));
+const DEAL =
+  'id name price company_id updated_at pipeline_name stage_name stage_kind stage_color contact_name company_name owner_name match_by';
+// filter — условие на сделку (воронка, этап); contacts и companies с ним — только со связанной подходящей сделкой
+function expected(q, filter = null) {
+  const [ofDeal, ofContact, ofCompany] = ['deal', 'contact', 'company'].map(type => hits(type, q));
+  const by = d =>
+    ofDeal.has(d.id)
+      ? 'deal'
+      : ofCompany.has(d.company_id)
+        ? 'company'
+        : ofContact.has(d.contact_id)
+          ? 'contact'
+          : linked.get(d.id)?.some(id => ofContact.has(id))
+            ? 'linked'
+            : null;
+  const suitable = filter ? deals.filter(filter) : deals;
+  const withDeal = {
+    contact: new Set(suitable.flatMap(d => [d.contact_id, ...(linked.get(d.id) ?? [])])),
+    company: new Set(suitable.map(d => d.company_id)),
+  };
+  // нашлись по самому названию — первыми; слово короче трёх знаков триграмм не даёт, и порядок остаётся по названию
+  const exact = wordsOf(q).every(word => word.length >= 3);
+  const named = row => suits(spaced(row.name), q);
+  const ranked = rows => (exact ? [...rows.filter(named), ...rows.filter(row => !named(row))] : rows);
+  return {
+    deals: suitable
+      .map(d => ({ ...d, match_by: by(d) }))
+      .filter(d => d.match_by)
+      .map(d => pick(d, DEAL.split(' '))),
+    contacts: ranked(
+      contacts.filter(
+        c => (ofContact.has(c.id) || ofCompany.has(c.company_id)) && (!filter || withDeal.contact.has(c.id)),
+      ),
+    ).map(c => pick(c, ['id', 'name', 'position', 'phone', 'email', 'company_name'])),
+    companies: ranked(companies.filter(c => ofCompany.has(c.id) && (!filter || withDeal.company.has(c.id)))).map(c => {
+      const own = deals.filter(d => d.company_id === c.id);
+      return { ...c, deals_total: own.length, deals_open: own.filter(d => d.stage_kind === 'active').length };
+    }),
+  };
+}
+const GROUPS = ['deals', 'contacts', 'companies'];
+const strip = rows => rows.map(({ found: _found, match_contact: _contact, ...row }) => row);
+const plain = rows => rows.map(row => ({ ...row }));
+
+// [что набрано, что имелось в виду]: опечатка и раскладка находят то же, что верное слово
+const queries = [
+  [companyWord, companyWord],
+  [companyWord.slice(0, -1) + 'ы', companyWord, true],
+  [typedInLatin, companyWord, true],
+  [surname, surname],
+  [`${name} ${surname}`, `${surname} ${name}`],
+  [surname.slice(0, 2), surname.slice(0, 2)],
+  [phone, digits(phone).slice(1)],
+  ...[`${digits(phone).slice(1, 4)} ${digits(phone).slice(4, 7)}`].map(q => [q, q]),
+  [digits(phone).slice(-4), digits(phone).slice(-4)],
+  [email.slice(0, 9), email.slice(0, 9)],
+  [`${companyWord}-1`, `${companyWord}-1`],
+  [`${name} ${surname.slice(0, 2)}`, `${name} ${surname.slice(0, 2)}`],
+  ['Сделка 12', 'сделка 12'],
+  ['1234', '1234'],
+  ['zzzz', 'zzzz'],
 ];
 
-function oldSearch(core, searchCond, searchParams, searchQuery, req, policy, ftsExact) {
-  const { value, db, searchIndex } = core;
-  const ownDeals = r => !policy.seesAllDeals(r),
-    ownContacts = r => !policy.can(r, 'section.base'),
-    ownCompanies = ownContacts;
-  // строка записи прежнего вида: с версии 7 это строка данных контакта и компании
-  const searchMatch = (type, idExpr, sq) => `${idExpr} IN (${oldRows(type, searchCond, sq)})`;
-  const q = value(req.query.q, 120);
-  // today CRM: страница поиска просит до 50 в группе, быстрое окно (⌘K) — 8 по умолчанию
-  const lim = Math.min(50, Math.max(1, Number.parseInt(req.query.limit, 10) || 8));
-  // today CRM: фильтры страницы поиска. Числа — только целые id, статусы — из белого списка.
-  const ids = raw =>
-    [
-      ...new Set(
-        String(raw || '')
-          .split(',')
-          .map(v => Number.parseInt(v, 10))
-          .filter(v => Number.isInteger(v) && v > 0),
-      ),
-    ].slice(0, 200);
-  const pipelineIds = ids(req.query.pipelines),
-    ownerIds = ids(req.query.owners),
-    // сделки одной компании: ссылка «8 сделок · 4 открыты» из подсказок поиска
-    companyId = ids(req.query.company)[0] || 0;
-  const states = [...new Set(String(req.query.states || '').split(','))].filter(v =>
-    ['active', 'won', 'lost'].includes(v),
-  );
-  const days = Math.min(3650, Math.max(0, Number.parseInt(req.query.days, 10) || 0));
-  // свои даты (страница поиска): from/to — ГГГГ-ММ-ДД, включительно; можно одну из двух
-  const day = v => (/^\d{4}-\d{2}-\d{2}$/.test(String(v || '')) && !Number.isNaN(Date.parse(v)) ? String(v) : '');
-  const dateFrom = day(req.query.from),
-    dateTo = day(req.query.to);
-  const hasText = q.length >= 2,
-    dealOnly = pipelineIds.length > 0 || states.length > 0 || companyId > 0;
-  const browse = req.query.browse === '1' || dealOnly || ownerIds.length > 0 || days > 0 || !!dateFrom || !!dateTo;
-  if (!hasText && !browse)
-    return { deals: [], contacts: [], companies: [], totals: { deals: 0, contacts: 0, companies: 0 } };
-  const since = days ? ` >= datetime('now','-${days} days')` : '';
-  // даты проверены регуляркой выше — подставлять в SQL безопасно
-  const range = col =>
-    `${dateFrom ? ` AND ${col} >= '${dateFrom}'` : ''}${dateTo ? ` AND ${col} < date('${dateTo}','+1 day')` : ''}`;
-  const dealFilter = `${pipelineIds.length ? ` AND s.pipeline_id IN (${pipelineIds.join(',')})` : ''}${states.length ? ` AND s.kind IN (${states.map(v => `'${v}'`).join(',')})` : ''}${companyId ? ` AND d.company_id=${companyId}` : ''}`;
-  const ownerIn = alias => (ownerIds.length ? ` AND ${alias}.owner_id IN (${ownerIds.join(',')})` : '');
-  const linkedDeal = link =>
-    dealOnly
-      ? ` AND EXISTS(SELECT 1 FROM deals d JOIN stages s ON s.id=d.stage_id WHERE d.deleted_at IS NULL${ownDeals(req) ? ` AND d.owner_id=${req.user.id}` : ''} AND ${link}${dealFilter})`
-      : '';
-  // today CRM: у каждой группы — общее число найденного (totals) и страницы (offset, kind — одна группа),
-  // чтобы страница поиска и выбор связи показывали «ещё», а не молча обрезали на 50
-  const off = Math.max(0, Number.parseInt(req.query.offset, 10) || 0);
-  const only = ['deals', 'contacts', 'companies'].includes(req.query.kind) ? req.query.kind : '';
-  const want = group => !only || only === group;
-  const totals = {};
-  searchIndex.refresh();
-  // слова в любом порядке; ничего не нашлось во всей базе — похожие слова (опечатки), ответ с fuzzy: true
-  const sqParsed = hasText ? searchIndex.withTypos(searchQuery(q)) : searchQuery(q),
-    sqParams = { ...searchParams(sqParsed), sqj: JSON.stringify(sqParsed.words) };
-  // почему сделка нашлась, если не по своему названию: по компании, по контакту (основному или связанному);
-  // подсказки поиска пишут это рядом с названием
-  const linkedContacts = `SELECT linked.name FROM deal_contacts dc JOIN contacts linked ON linked.id=dc.contact_id AND linked.deleted_at IS NULL AND (${ownContacts(req) ? 1 : 0}=0 OR linked.owner_id=${req.user.id})`;
-  const matchBy = hasText
-    ? `,CASE WHEN ${searchMatch('deal', 'd.id', sqParsed)} THEN 'deal' WHEN ${searchMatch('company', 'co.id', sqParsed)} THEN 'company'
-        WHEN ${searchMatch('contact', 'c.id', sqParsed)} THEN 'contact' ELSE 'linked' END match_by,
-        (${linkedContacts} WHERE dc.deal_id=d.id AND ${searchMatch('contact', 'linked.id', sqParsed)} LIMIT 1) match_contact`
-    : '';
-  const dealsSql = `SELECT d.id,d.name,d.price,d.company_id,d.updated_at,p.name pipeline_name,s.name stage_name,s.kind stage_kind,s.color stage_color,c.name contact_name,co.name company_name,u.name owner_name${matchBy}
-    FROM deals d JOIN stages s ON s.id=d.stage_id JOIN pipelines p ON p.id=s.pipeline_id LEFT JOIN users u ON u.id=d.owner_id
-    LEFT JOIN contacts c ON c.id=d.contact_id AND c.deleted_at IS NULL AND (${ownContacts(req) ? 1 : 0}=0 OR c.owner_id=${req.user.id})
-    LEFT JOIN companies co ON co.id=d.company_id AND co.deleted_at IS NULL AND (${ownCompanies(req) ? 1 : 0}=0 OR co.owner_id=${req.user.id})
-    WHERE d.deleted_at IS NULL AND (?=0 OR d.owner_id=?)${dealFilter}${ownerIn('d')}${days ? ` AND d.updated_at${since}` : ''}${range('d.updated_at')}
-      ${
-        hasText
-          ? `AND (${searchMatch('deal', 'd.id', sqParsed)} OR ${searchMatch('contact', 'c.id', sqParsed)} OR ${searchMatch('company', 'co.id', sqParsed)}
-        OR d.id IN (SELECT dc.deal_id FROM deal_contacts dc JOIN contacts linked ON linked.id=dc.contact_id AND linked.deleted_at IS NULL AND (${ownContacts(req) ? 1 : 0}=0 OR linked.owner_id=${req.user.id})
-          WHERE ${searchMatch('contact', 'linked.id', sqParsed)}))`
-          : ''
+test('владелец: состав, порядок, страницы и поля — как у перебора', async () => {
+  let compared = 0;
+  for (const [typed, meant, fuzzy = false] of queries) {
+    const want = expected(meant);
+    for (const [limit, offset, kind] of [
+      [8, 0, ''],
+      [50, 0, ''],
+      [50, 8, 'deals'],
+      [8, 3, 'contacts'],
+    ]) {
+      const got = await owner(url(typed, `&limit=${limit}&offset=${offset}${kind && '&kind=' + kind}`));
+      for (const group of GROUPS) {
+        const all = kind && kind !== group ? [] : want[group];
+        assert.equal(got.totals[group], all.length, `${typed} → ${group}: сколько нашлось`);
+        assert.deepEqual(strip(got[group]), plain(all.slice(offset, offset + limit)), `${typed} ${limit}/${offset}`);
+        compared += all.length;
       }
-`;
-  const dealsArgs = [ownDeals(req) ? 1 : 0, req.user.id, sqParams];
-  const deals = want('deals')
-    ? db
-        .prepare(`${dealsSql}    ORDER BY s.kind<>'active',d.updated_at DESC,d.id DESC LIMIT ${lim} OFFSET ${off}`)
-        .all(...dealsArgs)
-    : [];
-  totals.deals = want('deals') ? db.prepare(`SELECT COUNT(*) n FROM (${dealsSql})`).get(...dealsArgs).n : 0;
-  const contactsSql = `SELECT c.id,c.name,c.position,c.phone,c.email,co.name company_name FROM contacts c
-    LEFT JOIN companies co ON co.id=c.company_id AND co.deleted_at IS NULL AND (${ownCompanies(req) ? 1 : 0}=0 OR co.owner_id=${req.user.id})
-    WHERE c.deleted_at IS NULL${ownContacts(req) ? ` AND c.owner_id=${req.user.id}` : ''}${ownerIn('c')}${days ? ` AND c.created_at${since}` : ''}${range('c.created_at')}${linkedDeal('(d.contact_id=c.id OR EXISTS(SELECT 1 FROM deal_contacts dc WHERE dc.deal_id=d.id AND dc.contact_id=c.id))')}
-      ${hasText ? `AND (${searchMatch('contact', 'c.id', sqParsed)} OR ${searchMatch('company', 'co.id', sqParsed)})` : ''}
-`;
-  const contactsArgs = [sqParams];
-  const contacts = want('contacts')
-    ? db
-        .prepare(
-          `${contactsSql}    ORDER BY ${hasText ? `${ftsExact(sqParsed) ? '(c.id IN (SELECT n.id FROM contacts n WHERE words_match(n.name,@sqj))) DESC,' : ''}c.name COLLATE NOCASE,c.id` : 'c.id DESC'} LIMIT ${lim} OFFSET ${off}`,
-        )
-        .all(...contactsArgs)
-    : [];
-  totals.contacts = want('contacts') ? db.prepare(`SELECT COUNT(*) n FROM (${contactsSql})`).get(...contactsArgs).n : 0;
-  // у компании — сколько сделок и сколько открыто (видимых этому сотруднику): «8 сделок · 4 открыты»
-  const companyDeals = kind =>
-    `(SELECT COUNT(*) FROM deals cd JOIN stages cs ON cs.id=cd.stage_id WHERE cd.company_id=companies.id AND cd.deleted_at IS NULL${ownDeals(req) ? ` AND cd.owner_id=${req.user.id}` : ''}${kind ? ` AND cs.kind='${kind}'` : ''})`;
-  const companiesSql = `SELECT id,name,phone,email,website,${companyDeals('')} deals_total,${companyDeals('active')} deals_open FROM companies
-    WHERE deleted_at IS NULL${ownCompanies(req) ? ` AND owner_id=${req.user.id}` : ''}${ownerIn('companies')}${days ? ` AND companies.created_at${since}` : ''}${range('companies.created_at')}${linkedDeal('d.company_id=companies.id')}
-      ${hasText ? `AND ${searchMatch('company', 'companies.id', sqParsed)}` : ''}
-`;
-  const companiesArgs = [sqParams];
-  const companies = want('companies')
-    ? db
-        .prepare(
-          `${companiesSql}    ORDER BY ${hasText ? `${ftsExact(sqParsed) ? '(id IN (SELECT n.id FROM companies n WHERE words_match(n.name,@sqj))) DESC,' : ''}name COLLATE NOCASE,id` : 'id DESC'} LIMIT ${lim} OFFSET ${off}`,
-        )
-        .all(...companiesArgs)
-    : [];
-  totals.companies = want('companies')
-    ? db.prepare(`SELECT COUNT(*) n FROM (${companiesSql})`).get(...companiesArgs).n
-    : 0;
-  return { deals, contacts, companies, totals, ...(sqParsed.fuzzy ? { fuzzy: true } : {}) };
-}
-
-test('поиск: тот же ответ, что у прежнего кода, попадания из FTS без перебора', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'today-search-speed-'));
-  const path = join(dir, 'crm.db');
-  execFileSync(
-    process.execPath,
-    ['scripts/seed-scale.mjs', path, '--deals', '1500', '--pipelines', '3', '--users', '12'],
-    {
-      env: { ...process.env, NODE_ENV: 'test' },
-      stdio: 'pipe',
-    },
-  );
-  process.env.DATABASE_PATH = path;
-  process.env.UPLOAD_DIR = join(dir, 'uploads');
-  process.env.NODE_ENV = 'test';
-  const { app } = await import('../server/index.js');
-  const core = await import('../server/core.js');
-  const { searchCond, searchParams, searchQuery, searchHits, searchAnySql, ftsExact } =
-    await import('../server/search-index.js');
-  const policy = await import('../server/access/policy.js');
-  const { searchTypesOf } = await import('../server/search-run.js');
-  const { db } = core;
-  const server = app.listen(0, '127.0.0.1');
-  await new Promise(resolve => server.once('listening', resolve));
-  const base = `http://127.0.0.1:${server.address().port}/api`;
-  try {
-    // слова из самой базы: компания, фамилия и имя контакта, кусок телефона
-    const company = db.prepare('SELECT name FROM companies WHERE id=7').pluck().get();
-    const companyWord = company.match(/«([^-]+)-/)[1];
-    const [surname, name] = db.prepare('SELECT name FROM contacts WHERE id=11').pluck().get().split(' ');
-    const phone = db.prepare("SELECT phone FROM contacts WHERE phone<>'' LIMIT 1").pluck().get();
-    const swap = {
-      к: 'r',
-      е: 't',
-      д: 'l',
-      р: 'h',
-      о: 'j',
-      а: 'f',
-      н: 'y',
-      м: 'v',
-      и: 'b',
-      л: 'k',
-      в: 'd',
-      с: 'c',
-      т: 'n',
-    };
-    const queries = [
-      companyWord,
-      companyWord.slice(0, -1) + 'ы', // опечатка
-      [...companyWord.toLowerCase()].map(c => swap[c] ?? c).join(''), // английская раскладка
-      surname,
-      `${name} ${surname}`,
-      surname.slice(0, 2),
-      phone.slice(0, 6),
-      phone.replace(/\D/g, '').slice(-4),
-      'Сделка 12',
-      '1234',
-      'zzzz',
-    ];
-    const params = ['', '&limit=50', '&limit=50&offset=8&kind=deals', '&kind=contacts&offset=3'];
-    const pipeline = db.prepare('SELECT id FROM pipelines ORDER BY id DESC LIMIT 1').pluck().get();
-    // фильтры воронки и этапов у прежнего кода перебирали все сделки на каждый контакт — проверяем их на части запросов
-    const slow = new Set([0]);
-    let compared = 0,
-      checked = 0,
-      complete = 0;
-    // администратор — тот же ответ, что у прежнего кода. Руководитель отдела (load03), «назначенные воронки» (load04)
-    // и «только свои» (load10) теперь видят по видимости роли (у прежнего кода — только свои записи): у них
-    // каждая найденная сделка, контакт и компания видны по политике
-    for (const n of ['01', '03', '04', '10']) {
-      const email = `load${n}@load.test`;
-      const r = await fetch(base + '/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, password: 'load-test-only' }),
-      });
-      const cookie = r.headers.get('set-cookie').split(';')[0];
-      const user = db.prepare('SELECT * FROM users WHERE email=?').get(email);
-      for (const [i, q] of queries.entries())
-        for (const extra of slow.has(i)
-          ? [...params, '&states=active,won', `&pipelines=${pipeline}`, `&pipelines=${pipeline}&kind=companies`]
-          : params) {
-          const url = `/search?q=${encodeURIComponent(q)}${extra}`;
-          const got = await (await fetch(base + url, { headers: { Cookie: cookie } })).json();
-          const query = Object.fromEntries(new URLSearchParams(url.split('?')[1]));
-          if (n === '01') {
-            const want = oldSearch(core, searchCond, searchParams, searchQuery, { user, query }, policy, ftsExact);
-            // «где нашлось» (found) — новое поле ответа, проверяет tests/search-where.test.js
-            for (const rows of [got.deals, got.contacts, got.companies]) for (const row of rows) delete row.found;
-            assert.deepEqual(got, want, `${email} ${url}`);
-            compared += got.totals.deals + got.totals.contacts + got.totals.companies;
-            continue;
-          }
-          const req = { user: { id: user.id } };
-          for (const d of got.deals) assert.ok(policy.seeDeal(req, d.id), `${email} ${url}: сделка ${d.id}`);
-          for (const c of got.contacts)
-            assert.ok(policy.seeEntity(req, 'contact', c.id), `${email} ${url}: контакт ${c.id}`);
-          for (const c of got.companies)
-            assert.ok(policy.seeEntity(req, 'company', c.id), `${email} ${url}: компания ${c.id}`);
-          checked += got.deals.length + got.contacts.length + got.companies.length;
-          // полнота: без фильтров страницы найдено ровно столько, сколько даёт прежний перебор строк индекса,
-          // ограниченный видимостью роли. Сделка — по себе, по контакту (основному или связанному), по компании
-          // (у видимой сделки они видны всегда); контакт — по себе или по своей видимой компании
-          if (extra === '' && q.trim().length >= 2) {
-            // строки, которые ищет роль: строка данных — только с правом видеть контактные данные
-            const types = searchTypesOf(policy.visibilityOf(req), {});
-            const sq = core.searchIndex.withTypos(searchQuery(q), types),
-              sqp = searchParams(sq);
-            const m = (type, id) =>
-              `${id} IN (${scanHits(
-                types.filter(t => t === type || t === `${type}_details`),
-                searchCond,
-                sq,
-              )})`;
-            const deal = policy.dealScopeSql(req, 'd');
-            const dealsWant = db
-              .prepare(
-                `SELECT COUNT(*) FROM deals d LEFT JOIN contacts c ON c.id=d.contact_id AND c.deleted_at IS NULL
-                LEFT JOIN companies co ON co.id=d.company_id AND co.deleted_at IS NULL
-                WHERE d.deleted_at IS NULL AND ${deal.sql} AND (${m('deal', 'd.id')} OR ${m('contact', 'c.id')} OR ${m('company', 'co.id')}
-                  OR d.id IN (SELECT dc.deal_id FROM deal_contacts dc JOIN contacts l ON l.id=dc.contact_id AND l.deleted_at IS NULL
-                    WHERE ${m('contact', 'l.id')}))`,
-              )
-              .pluck()
-              .get({ ...deal.params, ...sqp });
-            assert.equal(got.totals.deals, dealsWant, `${email} ${url}: все видимые найденные сделки`);
-            const contact = policy.entityScopeSql(req, 'contact', 'c'),
-              company = policy.entityScopeSql(req, 'company', 'co');
-            const contactsWant = db
-              .prepare(
-                `SELECT COUNT(*) FROM contacts c LEFT JOIN companies co ON co.id=c.company_id AND co.deleted_at IS NULL AND ${company.sql}
-                WHERE c.deleted_at IS NULL AND ${contact.sql} AND (${m('contact', 'c.id')} OR ${m('company', 'co.id')})`,
-              )
-              .pluck()
-              .get({ ...contact.params, ...company.params, ...sqp });
-            assert.equal(got.totals.contacts, contactsWant, `${email} ${url}: все видимые найденные контакты`);
-            const companyRow = policy.entityScopeSql(req, 'company', 'e');
-            const companiesWant = db
-              .prepare(
-                `SELECT COUNT(*) FROM companies e WHERE e.deleted_at IS NULL AND ${companyRow.sql} AND ${m('company', 'e.id')}`,
-              )
-              .pluck()
-              .get({ ...companyRow.params, ...sqp });
-            assert.equal(got.totals.companies, companiesWant, `${email} ${url}: все видимые найденные компании`);
-            complete += dealsWant + contactsWant + companiesWant;
-          }
-        }
+      assert.equal(got.fuzzy === true, fuzzy, `${typed}: пометка о похожих словах`);
     }
-    assert.ok(compared > 1000, 'запросы должны что-то находить, иначе проверка пустая');
-    assert.ok(checked > 100, `сотрудники с узкой видимостью тоже что-то находят: ${checked}`);
-    assert.ok(complete > 100, `проверка полноты не пустая: ${complete}`);
-
-    // попадания индекса: через FTS ровно те же, что перебором; план — поиск по FTS, без перебора строк индекса.
-    // Все слова от трёх знаков — триграммы точны, строки индекса не читаются вовсе; есть короче — проверка строк
-    const email = db.prepare("SELECT email FROM contacts WHERE email<>'' LIMIT 1").pluck().get();
-    const hitQueries = [
-      ...queries,
-      phone,
-      `+7 (${phone.replace(/\D/g, '').slice(1, 4)}) ${phone.replace(/\D/g, '').slice(4, 7)}`,
-      email.slice(0, 9),
-      `${companyWord}-1`,
-      `${name} ${surname.slice(0, 2)}`,
-      'Сделка 1',
-      'опт',
-    ];
-    for (const q of hitQueries) {
-      const sq = core.searchIndex.withTypos(searchQuery(q));
-      const p = searchParams(sq);
-      for (const types of [
-        ['deal'],
-        ['contact'],
-        ['company'],
-        ['contact', 'contact_notes'],
-        ['note'],
-        ['contact', 'contact_details'],
-        ['contact', 'contact_details', 'contact_notes'],
-        ['company', 'company_details'],
-        ['contact_details'],
-      ]) {
-        const scan = db
-          .prepare(`SELECT DISTINCT entity_id FROM (${scanHits(types, searchCond, sq)}) ORDER BY 1`)
-          .pluck()
-          .all(p);
-        const fts = db
-          .prepare(`SELECT DISTINCT entity_id FROM (${searchHits(types, sq)}) ORDER BY 1`)
-          .pluck()
-          .all(p);
-        assert.deepEqual(fts, scan, `${q} ${types}`);
-      }
-      const plan = db
-        .prepare(`EXPLAIN QUERY PLAN ${searchHits(['deal'], sq)}`)
-        .all(p)
-        .map(r => r.detail)
-        .join(' | ');
-      if (sq.words.every(v => v.every(w => [...w].length >= 3))) {
-        assert.match(plan, /SCAN search_fts VIRTUAL TABLE/, `${q}: ${plan}`);
-        assert.doesNotMatch(plan, /search_index/, `${q}: триграммы точны, строки индекса читать не нужно: ${plan}`);
-      }
-      // «нашлось ли хоть что-то» (перед опечатками): ответ как у перебора; идёт от триграмм и останавливается на первой
-      // находке, без списка всех кандидатов (у «Сделка» их 200 000 — 0,4 с на каждый поиск)
-      // весь индекс (строка записи со строкой данных — ищется строка данных) и типы без строк данных
-      for (const types of [ALL_TYPES, ['deal', 'contact', 'company']]) {
-        const any = !!db.prepare(searchAnySql(sq, types)).get(p);
-        const anyScan = !!db.prepare(`SELECT 1 FROM (${scanHits(types, searchCond, sq)}) LIMIT 1`).get(p);
-        assert.equal(any, anyScan, `${q} ${types}`);
-      }
-      const anyPlan = db
-        .prepare(`EXPLAIN QUERY PLAN ${searchAnySql(sq, ['deal', 'contact', 'company'])}`)
-        .all(p)
-        .map(r => r.detail)
-        .join(' | ');
-      if (sq.words.every(v => v.every(w => [...w].length >= 3))) {
-        assert.match(anyPlan, /^SCAN f VIRTUAL TABLE/, `${q}: ${anyPlan}`);
-        assert.doesNotMatch(anyPlan, /LIST SUBQUERY|TEMP B-TREE/, `${q}: ${anyPlan}`);
-      }
-    }
-
-    // индекс FTS следует за правками: новое название находится, старое — нет, удалённая сделка пропадает
-    const deal = db.prepare('SELECT id FROM deals WHERE deleted_at IS NULL LIMIT 1').pluck().get();
-    db.prepare("UPDATE deals SET name='Ромашкоцвет плюс' WHERE id=?").run(deal);
-    core.searchIndex.refresh();
-    const hits = text => {
-      const sq = searchQuery(text);
-      return db
-        .prepare(searchHits(['deal'], sq))
-        .pluck()
-        .all(searchParams(sq));
-    };
-    assert.deepEqual(hits('ромашкоцвет'), [deal]);
-    db.prepare("UPDATE deals SET deleted_at=datetime('now') WHERE id=?").run(deal);
-    core.searchIndex.refresh();
-    assert.deepEqual(hits('ромашкоцвет'), []);
-  } finally {
-    server.close();
-    rmSync(dir, { recursive: true, force: true });
   }
+  assert.ok(compared > 1000, `запросы должны что-то находить, иначе проверка пустая: ${compared}`);
+});
+
+test('фильтры страницы поиска: этапы и воронка, записи — со связанной подходящей сделкой', async () => {
+  const pipeline = one('SELECT max(id) FROM pipelines');
+  for (const [extra, filter] of [
+    ['&states=active,won', d => ['active', 'won'].includes(d.stage_kind)],
+    ['&states=lost', d => d.stage_kind === 'lost'],
+    [`&pipelines=${pipeline}`, d => d.pipeline_id === pipeline],
+    [`&pipelines=${pipeline}&states=active`, d => d.pipeline_id === pipeline && d.stage_kind === 'active'],
+  ]) {
+    const want = expected(companyWord, filter);
+    const got = await owner(url(companyWord, '&limit=50' + extra));
+    assert.ok(want.deals.length && want.contacts.length && want.companies.length, extra);
+    for (const group of GROUPS) {
+      assert.equal(got.totals[group], want[group].length, `${extra} ${group}`);
+      assert.deepEqual(strip(got[group]), plain(want[group].slice(0, 50)), `${extra} ${group}`);
+    }
+  }
+});
+
+test('узкий охват роли: найдены все видимые записи и ни одной чужой', async () => {
+  let complete = 0;
+  // руководитель отдела, «назначенные воронки», «только свои»
+  for (const n of ['03', '04', '10']) {
+    const call = await enter(n);
+    // что роль видит — по спискам самой CRM, их видимость проверяют tests/access-*.test.js
+    const all = async path => {
+      const seen = new Set();
+      for (let offset = 0; ;) {
+        const page = await call.full(`${path}${path.includes('?') ? '&' : '?'}limit=200&offset=${offset}`);
+        for (const row of page.data) seen.add(row.id);
+        if (!page.data.length || seen.size >= page.total) return seen;
+        offset += page.data.length;
+      }
+    };
+    const open = await call('/pipelines');
+    const see = {
+      deals: new Set((await Promise.all(open.map(p => all(`/deals?pipeline_id=${p.id}`)))).flatMap(ids => [...ids])),
+      contacts: await all('/contacts'),
+      companies: await all('/companies'),
+    };
+    assert.ok(see.deals.size > 0 && see.deals.size < deals.length, `load${n}: охват узкий`);
+    for (const [typed, meant] of queries) {
+      const want = expected(meant);
+      const visible = Object.fromEntries(
+        GROUPS.map(group => [group, want[group].filter(row => see[group].has(row.id))]),
+      );
+      const got = await call(url(typed, '&limit=50'));
+      for (const group of ['deals', 'companies']) {
+        assert.equal(got.totals[group], visible[group].length, `load${n} ${typed}: ${group}`);
+        assert.deepEqual(
+          got[group].map(row => row.id),
+          visible[group].slice(0, 50).map(row => row.id),
+          `load${n} ${typed}: ${group}`,
+        );
+      }
+      // контакт по чужой компании не находится: её названия роль не видит
+      const ofContact = hits('contact', meant),
+        ofCompany = hits('company', meant);
+      const people = contacts.filter(
+        c =>
+          see.contacts.has(c.id) &&
+          (ofContact.has(c.id) || (ofCompany.has(c.company_id) && see.companies.has(c.company_id))),
+      );
+      assert.equal(got.totals.contacts, people.length, `load${n} ${typed}: контакты`);
+      complete += people.length + visible.deals.length + visible.companies.length;
+    }
+  }
+  assert.ok(complete > 100, `проверка полноты не пустая: ${complete}`);
+});
+
+test('слова от трёх знаков ищет FTS: строки индекса не перебираются и не читаются для сверки', async () => {
+  for (const [typed] of queries.filter(([q]) => wordsOf(q).every(word => word.length >= 3))) {
+    const ran = await trace.during(() => owner(url(typed, '&limit=50')));
+    assert.ok(
+      ran.some(sql => /search_fts/.test(sql)),
+      typed,
+    );
+    assert.deepEqual(scansOf(db, ran), [], typed);
+  }
+});
+
+test('индекс следует за правками: новое название находится, удалённая сделка пропадает', async () => {
+  const id = deals[0].id;
+  const found = async () => (await owner(url('ромашкоцвет'))).deals.map(d => d.id);
+  await owner(`/deals/${id}`, 'PATCH', { name: 'Ромашкоцвет плюс' });
+  assert.deepEqual(await found(), [id]);
+  await owner(`/deals/${id}`, 'DELETE', { reason: 'Не целевой' });
+  assert.deepEqual(await found(), []);
 });

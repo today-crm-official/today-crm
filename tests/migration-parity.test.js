@@ -1,35 +1,18 @@
-// Переезд из ОМА: перенос воронки на JS даёт те же строки, что tools/import/amo_load.py (Python остаётся эталоном).
+// Переезд из ОМА: снимок результата amo_load.py на вымышленной воронке без дублей.
 // Выгрузка без дублей — воронка 2 фикстур. Исключения из сравнения:
 //   - contacts.notes и email2/email3: Python пишет лишние телефоны в примечание контакта и не склеивает почты, JS кладёт
 //     лишние номера в «Рабочий» (у воронки 2 лишних нет, но колонки сравнивать незачем);
 //   - id и служебные времена; options_json сравнивается разобранным (Python пишет «["a", "b"]», JS — «["a","b"]»);
 //   - attachments: имена и размеры (имя на диске случайное).
-// Нет python3 — тест пропускается.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { createDb } from '../server/db.js';
-import { registerImportFunctions } from '../server/import/db-functions.js';
-import { createMigrationTables } from '../server/migration/jobs.js';
-import { loadKeyIndex } from '../server/migration/match.js';
-import { loadPipeline } from '../server/migration/load.js';
-import { createAmoClient } from '../server/migration/amo-client.js';
-import { exportPipeline as exportPipelineOn } from '../server/migration/amo-export.js';
-import { FAKE_BASE, FAKE_TOKEN, fakeAmoFetch, fakeLookup, roomyStatfs } from './fixtures/amo/fake-amo.mjs';
+import { load, openExporter, patchExport, tmp } from './migration-kit.mjs';
+import { createDb } from './crm-kit.mjs';
 
-// место на диске — подделка: тест не зависит от свободного места на машине
-const exportPipeline = (client, id, dir, opts = {}) =>
-  exportPipelineOn(client, id, dir, { statfs: roomyStatfs, ...opts });
-
-const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
-const FIX = path.join(ROOT, 'tests', 'fixtures', 'amo');
-const tmp = prefix => fs.mkdtempSync(path.join(os.tmpdir(), `today-crm-${prefix}-`));
-const python = spawnSync('python3', ['--version']);
-const havePython = !python.error && python.status === 0;
+const { exportedPipeline } = await openExporter();
+const golden = JSON.parse(fs.readFileSync(new URL('./migration-parity-golden.json', import.meta.url), 'utf8'));
 
 const USERS = [
   { src_id: 1, name: 'Анна Смирнова', email: 'anna@example.test' },
@@ -85,94 +68,60 @@ function snapshot(db) {
   return out;
 }
 
-test('воронка без дублей: JS даёт те же строки, что amo_load.py', { skip: !havePython && 'нет python3' }, async () => {
-  const client = createAmoClient({
-    baseUrl: FAKE_BASE,
-    token: FAKE_TOKEN,
-    fetchImpl: fakeAmoFetch(FIX),
-    lookup: fakeLookup,
-    sleep: async () => {},
-  });
-  const exportDir = path.join(tmp('amo-parity'), 'job');
-  await exportPipeline(client, 2, exportDir, { files: 'all' });
+test('воронка без дублей: таблицы и число вложений совпадают со снимком', async t => {
+  const exportDir = await exportedPipeline(2, 'all');
   // в воронке 2 нет вложений и звонков: добавляем их в выгрузку, чтобы сравнить и эти таблицы
-  const notesFile = path.join(exportDir, 'notes.json');
-  const notes = JSON.parse(fs.readFileSync(notesFile, 'utf8'));
-  notes.leads.push(
-    {
-      id: 99,
-      entity_id: 201,
-      entity_type: 'leads',
-      note_type: 'attachment',
-      created_by: 2,
-      created_at: 1760300099,
-      params: { original_name: 'extra.pdf' },
-    },
-    {
-      id: 98,
-      entity_id: 202,
-      entity_type: 'leads',
-      note_type: 'call_in',
-      created_by: 1,
-      created_at: 1760300098,
-      params: { duration: 12 },
-    },
+  patchExport(exportDir, 'notes', notes =>
+    notes.leads.push(
+      {
+        id: 99,
+        entity_id: 201,
+        entity_type: 'leads',
+        note_type: 'attachment',
+        created_by: 2,
+        created_at: 1760300099,
+        params: { original_name: 'extra.pdf' },
+      },
+      {
+        id: 98,
+        entity_id: 202,
+        entity_type: 'leads',
+        note_type: 'call_in',
+        created_by: 1,
+        created_at: 1760300098,
+        params: { duration: 12 },
+      },
+    ),
   );
-  fs.writeFileSync(notesFile, JSON.stringify(notes));
   fs.writeFileSync(path.join(exportDir, 'files', '99'), 'hello pdf');
 
-  // A: Python
-  const dirA = tmp('parity-a');
-  const A = baseWithUsers(dirA);
-  A.db.close();
-  const usersFile = path.join(dirA, 'users.json');
-  fs.writeFileSync(usersFile, JSON.stringify(USERS.map(u => ({ ...u, role: 'x', password: 'x' }))));
-  const uploadsA = path.join(dirA, 'uploads');
-  const py = spawnSync(
-    'python3',
-    [
-      '-I',
-      path.join(ROOT, 'tools', 'import', 'amo_load.py'),
-      exportDir,
-      path.join(dirA, 'crm.db'),
-      uploadsA,
-      '--users',
-      usersFile,
-    ],
-    { encoding: 'utf8' },
-  );
-  assert.equal(py.status, 0, py.stderr + py.stdout);
-  fs.rmSync(path.join(exportDir, 'map.json'), { force: true });
+  const { db, ids } = baseWithUsers(tmp('parity'));
+  t.after(() => db.close());
+  const ownerId = db.prepare("SELECT id FROM users WHERE email='owner@example.test'").pluck().get();
+  const settings = { users: Object.fromEntries(USERS.map(u => [u.src_id, { mode: 'user', userId: ids[u.src_id] }])) };
+  const uploads = tmp('uploads');
+  const { verify } = load(db, { ownerId, exportDir, settings, uploads, pipeline: { id: 2 } });
 
-  // B: JS
-  const dirB = tmp('parity-b');
-  const B = baseWithUsers(dirB);
-  const owner = B.db.prepare("SELECT id FROM users WHERE email='owner@example.test'").pluck().get();
-  registerImportFunctions(B.db, { actor: null, quiet: true });
-  createMigrationTables(B.db);
-  const settings = { users: Object.fromEntries(USERS.map(u => [u.src_id, { mode: 'user', userId: B.ids[u.src_id] }])) };
-  const uploadDir = path.join(dirB, 'uploads');
-  B.db.transaction(() =>
-    loadPipeline(B.db, {
-      jobId: 1,
-      ownerId: owner,
-      exportDir,
-      settings,
-      index: loadKeyIndex(B.db),
-      uploadDir,
-      pipeline: { id: 2, archive: false },
-    }),
-  )();
-
-  const A2 = createDb(path.join(dirA, 'crm.db'));
-  const a = snapshot(A2);
-  const b = snapshot(B.db);
-  // исключения: примечание контакта и дополнительные почты — в SQL выше их нет; см. комментарий в начале файла
-  for (const name of Object.keys(SQL)) assert.deepEqual(b[name], a[name], `таблица ${name}`);
+  const actual = snapshot(db);
+  assert.deepEqual(actual, golden.tables);
   assert.ok(
-    a.deals.length === 2 && a.tasks.length === 1 && a.attachments.length === 1 && a.deal_communications.length === 1,
+    actual.deals.length === 2 &&
+      actual.tasks.length === 1 &&
+      actual.attachments.length === 1 &&
+      actual.deal_communications.length === 1,
     'выгрузка не пустая',
   );
-  assert.equal(fs.readdirSync(uploadDir).length, fs.readdirSync(uploadsA).length);
-  A2.close();
+  assert.equal(fs.readdirSync(uploads).length, golden.files);
+  // Общие строки сверки amo_verify.py. В отчёте CRM звонки и текстовые примечания идут одной строкой.
+  const { rows, sample } = verify;
+  for (const [label, expected] of Object.entries(golden.verify)) {
+    const row = rows.find(r => r.what === label);
+    assert.ok(row?.ok, label);
+    assert.deepEqual([row.amo, row.crm], expected, label);
+  }
+  assert.equal(new Set(sample.map(c => c.dealSrcId)).size, 2);
+  assert.deepEqual(
+    sample.filter(c => !c.ok),
+    [],
+  );
 });

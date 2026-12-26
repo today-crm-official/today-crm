@@ -5,7 +5,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import Database from 'better-sqlite3';
+import Database from '../scripts/lib/sqlite.mjs';
+import { createDb } from './crm-kit.mjs';
 
 test('старая база: deals.amount становится price, настройки переведены', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'deal-price-'));
@@ -24,7 +25,6 @@ test('старая база: deals.amount становится price, настр
     `);
     legacy.close();
 
-    const { createDb } = await import('../server/db.js');
     const db = createDb(oldDb);
     const columns = db
       .prepare('PRAGMA table_info(deals)')

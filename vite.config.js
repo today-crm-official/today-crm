@@ -1,6 +1,6 @@
 import { defineConfig } from 'vite';
 
-// главный файл приложения грузится из src/boot.js после словаря (src/i18n.js); браузеру сразу говорим его качать —
+// главный файл приложения грузится из src/boot.ts после словаря (src/i18n.ts); браузеру сразу говорим его качать —
 // иначе запрос ушёл бы только после стартового файла
 const preloadMain = () => {
   let base = '/';
@@ -13,9 +13,11 @@ const preloadMain = () => {
     transformIndexHtml(html, ctx) {
       const main = Object.values(ctx.bundle || {}).find(
         chunk =>
-          chunk.type === 'chunk' && chunk.isDynamicEntry && chunk.moduleIds.some(id => id.endsWith('/src/main.jsx')),
+          chunk.type === 'chunk' &&
+          chunk.isDynamicEntry &&
+          chunk.moduleIds.some(id => /\/src\/main\.[jt]sx?$/.test(id)),
       );
-      if (!main) throw new Error('vite.config.js: не найден главный файл приложения (src/main.jsx)');
+      if (!main) throw new Error('vite.config.js: не найден главный файл приложения (src/main)');
       // стили приложения — тоже сразу, как было, когда они подключались из точки входа
       const css = [...(main.viteMetadata?.importedCss || [])].map(file => ({
         tag: 'link',

@@ -1,7 +1,7 @@
 // Пример мостика (tools/bridge-example): запускается внешним процессом на свободном порту.
 // Два теста идут настоящим путём: подключение с адресом мостика, кнопка CRM, вебхук от очереди CRM, ответ мостика
 // по API (сервер e2e разрешает вебхуки на 127.0.0.1, scripts/e2e-server.mjs). Остальные подписывают вебхук сами
-// так же, как server/integrations/webhook-queue.js, чтобы проверить отказ и сбои.
+// так же, как rust/crates/crm-server/src/hooks.rs, чтобы проверить отказ и сбои.
 import { spawn } from 'node:child_process';
 import { createHmac } from 'node:crypto';
 import { createServer } from 'node:http';

@@ -1,12 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { cookieClient, openServer } from './api-harness.mjs';
+import { roleForOld } from './crm-kit.mjs';
 
 // решение владельца: срок и исполнителя задачи меняют только администратор и сам исполнитель
 test('today CRM: срок и исполнителя задачи меняют администратор и исполнитель', async () => {
   const { db, base, close } = await openServer('reschedule');
   const request = cookieClient(base);
-  const { roleForOld } = await import('../server/access/migrate.js');
   try {
     const admin = await request('/setup', 'POST', {
       name: 'Admin',

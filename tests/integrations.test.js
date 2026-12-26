@@ -1,10 +1,11 @@
 // Интеграции целиком: ключи API и их права, заявки с защитой от дублей, API v1, вебхуки с подписью, повторами
 // и журналом, а также совместимость со старыми именами (ключи ocrm_…, настройки OPENCRM_*).
+import { browserSource } from './browser-source.js';
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, createHmac } from 'node:crypto';
-import { createServer } from 'node:http';
-import { startApi } from './api-harness.mjs';
+import { ADMIN_LOGIN, startApi } from './api-harness.mjs';
+import { enter, listen, waitFor, withServer } from './comms-kit.mjs';
 
 // подпись вебхука: HMAC-SHA256 от «время.тело» секретом приёмника
 const signatureOf = (secret, item) =>
@@ -16,12 +17,11 @@ process.env.TODAY_CRM_ALLOW_LOCAL_WEBHOOKS = '1';
 after(() => delete process.env.TODAY_CRM_ALLOW_LOCAL_WEBHOOKS);
 const api = await startApi('integrations');
 const { db, admin, pipeline, stages } = api;
-const { processWebhookQueue: flushQueue } = await import('../server/integrations.js');
 
 // приёмник вебхуков: первый запрос получает 503, следующие 204
 const inbox = [];
 let failNext = true;
-const receiver = createServer(async (req, res) => {
+const port = await listen(async (req, res) => {
   const parts = [];
   for await (const part of req) parts.push(part);
   const body = Buffer.concat(parts).toString();
@@ -29,13 +29,26 @@ const receiver = createServer(async (req, res) => {
   res.writeHead(failNext ? 503 : 204).end();
   failNext = false;
 });
-await new Promise(ready => receiver.listen(0, '127.0.0.1', ready));
-after(() => new Promise(closed => receiver.close(closed)));
-const hookUrl = `http://127.0.0.1:${receiver.address().port}/hook`;
+const hookUrl = `http://127.0.0.1:${port}/hook`;
+// Обработчик очереди у основного сервера выключен: тест сам решает, когда вебхуки уходят. Разбирает её вторая
+// программа на той же базе, как после перезапуска CRM. Ответ — сколько запросов получил приёмник
+async function flushQueue() {
+  const before = inbox.length;
+  const due = db
+    .prepare(
+      `SELECT COUNT(*) FROM webhook_deliveries d JOIN webhook_endpoints w ON w.id=d.endpoint_id AND w.active=1
+        WHERE d.status='pending' AND (d.next_attempt_at<=? OR d.locked_until IS NOT NULL)`,
+    )
+    .pluck();
+  await withServer({ TODAY_CRM_WEBHOOK_WORKER: '1' }, async () =>
+    assert.ok(await waitFor(() => due.get(Date.now()) === 0, 5000), 'очередь не разобрана'),
+  );
+  return inbox.length - before;
+}
 
 // запрос от имени администратора (или по ключу через headers); статус проверяется, ответ — JSON
-async function call(path, { method = 'GET', body, status = 200, headers = {} } = {}) {
-  const reply = await admin.raw(path, {
+async function call(path, { method = 'GET', body, status = 200, headers = {}, client = admin } = {}) {
+  const reply = await client.raw(path, {
     method,
     headers: { 'Content-Type': 'application/json', ...headers },
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -60,17 +73,19 @@ test('вебхук: секрет показывается один раз, ад�
   const bad = { name: 'Плохой', url: 'ftp://example.com', events: ['lead.created'] };
   await call('/integrations/webhooks', { method: 'POST', status: 400, body: bad });
   // локальный адрес закрыт, пока его не разрешили по имени
-  process.env.TODAY_CRM_ALLOW_LOCAL_WEBHOOKS = '0';
   const local = { name: 'Локальный', url: hook.url, events: ['lead.created'] };
-  await call('/integrations/webhooks', { method: 'POST', status: 400, body: local });
-  process.env.TODAY_CRM_WEBHOOK_ALLOWED_HOSTS = '127.0.0.1';
-  await call(`/integrations/webhooks/${hook.id}`, { method: 'PATCH', body: { active: true } });
-  delete process.env.TODAY_CRM_WEBHOOK_ALLOWED_HOSTS;
+  const patch = { method: 'PATCH', body: { active: true } };
+  await withServer({ TODAY_CRM_ALLOW_LOCAL_WEBHOOKS: '0' }, async base => {
+    const client = await enter(base, ADMIN_LOGIN);
+    await call('/integrations/webhooks', { method: 'POST', status: 400, body: local, client });
+    await call(`/integrations/webhooks/${hook.id}`, { ...patch, status: 400, client });
+  });
   // прежнее имя настройки тоже действует
-  process.env.OPENCRM_WEBHOOK_ALLOWED_HOSTS = '127.0.0.1';
-  await call(`/integrations/webhooks/${hook.id}`, { method: 'PATCH', body: { active: true } });
-  delete process.env.OPENCRM_WEBHOOK_ALLOWED_HOSTS;
-  process.env.TODAY_CRM_ALLOW_LOCAL_WEBHOOKS = '1';
+  for (const name of ['TODAY_CRM_WEBHOOK_ALLOWED_HOSTS', 'OPENCRM_WEBHOOK_ALLOWED_HOSTS'])
+    await withServer({ TODAY_CRM_ALLOW_LOCAL_WEBHOOKS: '0', [name]: '127.0.0.1' }, async base => {
+      const client = await enter(base, ADMIN_LOGIN);
+      await call(`/integrations/webhooks/${hook.id}`, { ...patch, client });
+    });
 });
 
 test('заявка: ключ с правом, повтор с тем же Idempotency-Key — та же заявка', async () => {
@@ -94,11 +109,11 @@ test('заявка: ключ с правом, повтор с тем же Idempo
 });
 
 test('доставка: сбой — повтор, подпись, номер события в теле', async () => {
-  assert.equal(await flushQueue(db), 1);
+  assert.equal(await flushQueue(), 1);
   let [delivery] = await deliveries(hook.id);
   assert.deepEqual([delivery.status, delivery.response_status], ['pending', 503]);
   db.prepare('UPDATE webhook_deliveries SET next_attempt_at=0 WHERE id=?').run(delivery.id);
-  assert.equal(await flushQueue(db), 1);
+  assert.equal(await flushQueue(), 1);
   [delivery] = await deliveries(hook.id);
   assert.deepEqual([delivery.status, delivery.attempts], ['delivered', 2]);
   const last = inbox[1];
@@ -109,6 +124,20 @@ test('доставка: сбой — повтор, подпись, номер с
   const event = db.prepare('SELECT event_id FROM webhook_deliveries WHERE id=?').get(delivery.id).event_id;
   assert.equal(last.data.id, event, 'id в теле — номер события');
   for (const item of inbox) assert.equal(item.headers['x-today-crm-signature'], signatureOf(hook.secret, item));
+});
+
+test('событие с истёкшим сроком закрывается без отправки', async () => {
+  const event = db
+    .prepare('INSERT INTO webhook_events (event_type,payload_json) VALUES (?,?)')
+    .run('call.requested', JSON.stringify({ expires_at: '2001-01-01T00:00:00.000Z' })).lastInsertRowid;
+  const id = db
+    .prepare('INSERT INTO webhook_deliveries (endpoint_id,event_id,next_attempt_at) VALUES (?,?,0)')
+    .run(hook.id, event).lastInsertRowid;
+  assert.equal(await flushQueue(), 0, 'приёмник ничего не получил');
+  const row = db.prepare('SELECT status,attempts,last_error FROM webhook_deliveries WHERE id=?').get(id);
+  assert.deepEqual([row.status, row.attempts], ['failed', 0]);
+  assert.match(row.last_error, /[Сс]рок|устарел/);
+  db.prepare('DELETE FROM webhook_deliveries WHERE id=?').run(id);
 });
 
 test('API v1: воронки, сделки по курсору, этап; новый секрет подписывает', async () => {
@@ -132,7 +161,7 @@ test('API v1: воронки, сделки по курсору, этап; нов
   await call(`/v1/deals/${deal.id}/stage`, { method: 'PATCH', status: 401, body: move });
   await call(`/v1/deals/${deal.id}/stage`, { method: 'PATCH', body: move, headers });
   assert.equal((await call(`/v1/deals/${deal.id}`, { headers })).stage_id, stages[1].id);
-  assert.strictEqual(await flushQueue(db), 2);
+  assert.strictEqual(await flushQueue(), 2);
   const types = (await deliveries(hook.id)).map(item => item.event_type);
   assert.ok(types.includes('deal.created') && types.includes('deal.stage_changed'));
   for (const item of inbox.slice(2))
@@ -141,11 +170,11 @@ test('API v1: воронки, сделки по курсору, этап; нов
 
 test('проверка адреса и «Повторить» у неуспешной доставки', async () => {
   const ping = await call(`/integrations/webhooks/${hook.id}/test`, { method: 'POST', status: 202 });
-  assert.equal(await flushQueue(db), 1);
+  assert.equal(await flushQueue(), 1);
   assert.equal(inbox[inbox.length - 1].data.type, 'test.ping');
   db.prepare("UPDATE webhook_deliveries SET status='failed' WHERE id=?").run(ping.delivery_id);
   await call(`/integrations/webhooks/${hook.id}/deliveries/${ping.delivery_id}/retry`, { method: 'POST' });
-  assert.equal(await flushQueue(db), 1);
+  assert.equal(await flushQueue(), 1);
   const status = db.prepare('SELECT status FROM webhook_deliveries WHERE id=?').get(ping.delivery_id).status;
   assert.equal(status, 'delivered');
 });
@@ -529,13 +558,15 @@ test('вебхук подключения пропал: без адреса — 
 // финальная проверка, M6: в форме общего вебхука нет событий мостика — call.requested и message.send уходят только
 // вебхуку своего подключения, общий адрес их не получил бы никогда
 test('форма общего вебхука: только общие события, события мостика — у подключения', async () => {
-  const { GENERAL_EVENTS, LINK_EVENTS } = await import('../src/webhook-events.js');
-  const { WEBHOOK_EVENTS } = await import('../server/integrations/admin-routes.js');
+  const { GENERAL_EVENTS, LINK_EVENTS } = await import('../src/webhook-events.ts');
   assert.deepEqual(LINK_EVENTS, ['call.requested', 'message.send']);
   assert.ok(!GENERAL_EVENTS.some(type => LINK_EVENTS.includes(type)));
-  assert.deepEqual([...GENERAL_EVENTS, ...LINK_EVENTS].sort(), [...WEBHOOK_EVENTS].sort());
   const { readFileSync } = await import('node:fs');
-  const form = readFileSync(new URL('../src/IntegrationSettings.jsx', import.meta.url), 'utf8');
+  // список сервера: rust/crates/crm-core/src/shared/integrations.rs
+  const source = readFileSync(new URL('../rust/crates/crm-core/src/shared/integrations.rs', import.meta.url), 'utf8');
+  const known = [.../const EVENTS\b[^=]*=\s*&?\[([^\]]*)\]/.exec(source)[1].matchAll(/"([^"]+)"/g)].map(m => m[1]);
+  assert.deepEqual([...GENERAL_EVENTS, ...LINK_EVENTS].sort(), known.sort());
+  const form = readFileSync(browserSource('IntegrationSettings'), 'utf8');
   assert.match(form, /GENERAL_EVENTS\.map\(/, 'флажки событий — из общих');
   assert.doesNotMatch(form, /Object\.(entries|keys)\(eventLabels\)/, 'флажки не из всех событий');
 });

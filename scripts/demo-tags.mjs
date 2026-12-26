@@ -3,15 +3,14 @@
 // по сделкам: 30% без тегов, 30% — один, 20% — два, 10% — четыре, 10% — пять. Раскладка повторяется
 // от запуска к запуску (случайность с постоянным зерном), даты и события сделок не трогаются.
 //   node scripts/demo-tags.mjs <путь к базе>
-import { createDb } from '../server/db.js';
+import { openCrm } from './lib/crm.mjs';
 
 const dbPath = process.argv[2];
 if (!dbPath) {
   console.error('Укажите путь к демо-базе');
   process.exit(1);
 }
-// createDb — та же база, что у сервера: таблицы, служебные функции триггеров (crm_quiet и др.)
-const db = createDb(dbPath);
+const db = openCrm(dbPath);
 const TAGS = [
   ['горячий', '#f08c2e'],
   ['E-commerce', '#3d7be0'],

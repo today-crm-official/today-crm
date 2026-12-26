@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { cookieClient, openServer } from './api-harness.mjs';
-import { parseCsv } from '../server/csv.js';
+import { readCsv } from './crm-kit.mjs';
 
 test('выгрузка CSV потоком: все строки через границы пачек', async () => {
   const { db, base, close } = await openServer('csv-stream');
@@ -24,7 +24,7 @@ test('выгрузка CSV потоком: все строки через гра
         addContact.run(`Контакт "${i}", запятая`, `+7 900 ${i}`, i % 50 ? null : '2026-01-01');
       for (let i = 0; i < 2100; i++) addDeal.run(`Сделка ${i}`, stage.id, i);
     })();
-    const contacts = parseCsv(await (await request('/export/contacts.csv')).text());
+    const contacts = readCsv(await (await request('/export/contacts.csv')).text());
     const liveContacts = db.prepare('SELECT id FROM contacts WHERE deleted_at IS NULL ORDER BY id').all();
     assert.deepEqual(contacts[0].slice(0, 2), ['id', 'name'], 'заголовок первой строкой');
     assert.equal(contacts.length - 1, liveContacts.length, 'все живые контакты, удалённых нет');
@@ -33,7 +33,7 @@ test('выгрузка CSV потоком: все строки через гра
       contacts.some(row => row[1] === 'Контакт "7", запятая'),
       'кавычки и запятые в значениях целы',
     );
-    const deals = parseCsv(await (await request('/export/deals.csv')).text());
+    const deals = readCsv(await (await request('/export/deals.csv')).text());
     const liveDeals = db.prepare('SELECT COUNT(*) n FROM deals WHERE deleted_at IS NULL').get().n;
     assert.equal(deals[0][0], 'id');
     assert.equal(deals.length - 1, liveDeals);

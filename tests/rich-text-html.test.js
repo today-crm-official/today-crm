@@ -2,7 +2,7 @@
 // наши (div, br, ul, li, b, i). Попытки вставить скрипт, обработчик события или ссылку остаются текстом.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { inlineHtml, plainText, toHtml, toMarkdown } from '../src/rich-text-html.js';
+import { inlineHtml, plainText, toHtml, toMarkdown } from '../src/rich-text-html.ts';
 
 const ALLOWED = new Set(['div', 'br', 'ul', 'li', 'b', 'i']);
 const tags = html =>

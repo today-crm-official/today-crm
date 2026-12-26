@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 // today CRM: собрать переводы в словари. Вход — список ключей (JSON-массив русских строк) и файлы TSV
 // «номер<TAB>английский<TAB>сербский». Пробелы по краям ключа переносятся в перевод сами. Уже переведённое
-// в словарях остаётся; новое дописывается. Словари — src/i18n/en.js и src/i18n/sr.js, по алфавиту ключей.
+// в словарях остаётся; новое дописывается. Словари — src/i18n/en.ts и src/i18n/sr.ts, по алфавиту ключей.
 //   node scripts/i18n-merge.mjs tmp/i18n/keys.json tmp/i18n/chunk-*.tsv
 import { readFileSync, writeFileSync } from 'node:fs';
-import en from '../src/i18n/en.js';
-import sr from '../src/i18n/sr.js';
+import en from '../src/i18n/en.ts';
+import sr from '../src/i18n/sr.ts';
 
 const [keysFile, ...chunks] = process.argv.slice(2);
 const keys = JSON.parse(readFileSync(keysFile, 'utf8'));
@@ -32,14 +32,17 @@ for (const file of chunks)
     added++;
   }
 const header = {
-  en: '// today CRM: английский интерфейс. Ключ — русская строка, значение — перевод (src/i18n.js)',
-  sr: '// today CRM: сербский интерфейс, латиница с č ć ž š đ. Ключ — русская строка, значение — перевод (src/i18n.js)',
+  en: '// today CRM: английский интерфейс. Ключ — русская строка, значение — перевод (src/i18n.ts)',
+  sr: '// today CRM: сербский интерфейс, латиница с č ć ž š đ. Ключ — русская строка, значение — перевод (src/i18n.ts)',
 };
 for (const [lang, dict] of Object.entries(dicts)) {
   const body = Object.keys(dict)
     .sort((a, b) => a.localeCompare(b, 'ru'))
     .map(k => `  ${JSON.stringify(k)}: ${JSON.stringify(dict[k])},`)
     .join('\n');
-  writeFileSync(new URL(`../src/i18n/${lang}.js`, import.meta.url), `${header[lang]}\nexport default {\n${body}\n};\n`);
+  writeFileSync(
+    new URL(`../src/i18n/${lang}.ts`, import.meta.url),
+    `${header[lang]}\nconst ${lang}: Record<string, string> = {\n${body}\n};\n\nexport default ${lang};\n`,
+  );
 }
 console.log(`переводов в этом прогоне: ${added}`);

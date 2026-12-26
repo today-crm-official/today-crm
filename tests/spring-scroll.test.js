@@ -1,7 +1,7 @@
-// Пружинка у края прокрутки (src/use-spring-scroll.js), как в Safari на iPhone
+// Пружинка у края прокрутки (src/use-spring-scroll.ts), как в Safari на iPhone
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { rubber, unrubber, springAt, wheelTracker, REACH, REFRESH_AT } from '../src/use-spring-scroll.js';
+import { rubber, unrubber, springAt, wheelTracker, REACH, REFRESH_AT } from '../src/use-spring-scroll.ts';
 
 test('пружинка: сопротивление iOS — растёт к краю, дальше высоты области не тянется', () => {
   const size = 400;
@@ -62,7 +62,7 @@ test('пружинка: колёсико уходит втрое быстрее 
 
 // «пружинка снизу — сделай её ход минимальным, чуть-чуть должны биться задачки об нижний край»
 test('пружинка: у нижнего края ход минимальный', async () => {
-  const { REACH_BOTTOM, BOUNCE_BOTTOM } = await import('../src/use-spring-scroll.js');
+  const { REACH_BOTTOM, BOUNCE_BOTTOM } = await import('../src/use-spring-scroll.ts');
   assert.ok(Math.abs(rubber(-1000, REACH_BOTTOM)) < 16, 'сильный свайп — не дальше 16 px');
   assert.ok(Math.abs(rubber(-60, REACH_BOTTOM)) > 5, 'лёгкий свайп всё же заметен');
   const peak = Math.max(...Array.from({ length: 60 }, (_, i) => Math.abs(springAt(0, -BOUNCE_BOTTOM, i * 4))));

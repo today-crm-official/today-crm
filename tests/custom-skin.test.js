@@ -196,7 +196,6 @@ test('тело больше предела — понятный отказ 413, 
 });
 
 test('ночная уборка: стирает чужие скину файлы старше суток и папки без скина', async () => {
-  const { sweepSkinFiles } = await import('../server/maintenance.js');
   const { mkdirSync, writeFileSync, utimesSync } = await import('node:fs');
   const staff = await api.addMember('Сотрудник для уборки');
   const reply = await upload(staff.client, bundle({ ...baseSkin, logo: 'l.png' }, { 'l.png': makePng() }));
@@ -212,7 +211,7 @@ test('ночная уборка: стирает чужие скину файлы
   mkdirSync(orphan, { recursive: true });
   writeFileSync(join(orphan, 'x'), 'x');
   utimesSync(join(orphan, 'x'), old, old);
-  sweepSkinFiles(api.db, process.env.UPLOAD_DIR);
+  await api.admin.post('/maintenance/run', {});
   assert.deepEqual(readdirSync(dir).sort(), [kept, 'fresh'].sort());
   assert.equal(existsSync(orphan), false);
   assert.equal((await staff.client.raw('/me/custom-skin/files/l.png')).status, 200);

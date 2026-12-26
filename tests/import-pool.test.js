@@ -1,253 +1,233 @@
-// Поток записи загрузки: откат плана, применение, сбои, очередь, цикл событий.
-import { test, after } from 'node:test';
+// Расчёт загрузки идёт отдельным процессом сервера: откат плана, применение одной транзакцией, сбои, срок, очередь.
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { createDb } from '../server/db.js';
-import { usePolicyDb, importGrant } from '../server/access/policy.js';
-import { ImportBusyError, createImportPool } from '../server/import-pool.js';
-import { addRows, createPlan, getPlan } from '../server/import/plans.js';
-import { isWriting } from '../server/write-state.js';
+import { cookieClient, openServer } from './api-harness.mjs';
+import { createDb, personalKey } from './crm-kit.mjs';
+import { killWorker, waitFor } from './workers.mjs';
 
-process.env.NODE_ENV = 'test';
-const dir = mkdtempSync(join(tmpdir(), 'today-import-pool-'));
-const db = createDb(join(dir, 'crm.db'));
-usePolicyDb(db);
-after(() => {
-  db.close();
-  rmSync(dir, { recursive: true, force: true });
-});
-const adminRole = db.prepare("SELECT id FROM roles WHERE kind='owner'").pluck().get();
-const admin = Number(
-  db.prepare("INSERT INTO users (name,email,password_hash,role_id) VALUES ('А','a@example.test','x',?)").run(adminRole)
-    .lastInsertRowid,
-);
-const pid = Number(db.prepare("INSERT INTO pipelines (name,sort_order) VALUES ('Пул',0)").run().lastInsertRowid);
-db.prepare("INSERT INTO stages (pipeline_id,name,color,sort_order,kind) VALUES (?,'База','#aaa',0,'active')").run(pid);
 const SETTINGS = {
   pipeline: 'Пул',
   deal_name: '{Название}',
   stage: { column: 'Этап', map: { плохо: 'Нет такого' }, default: 'База' },
 };
-let userNo = 0;
-// у каждого плана свой сотрудник-администратор: больше трёх живых планов у одного не бывает
-const newAdmin = () => {
-  const id = Number(
-    db
-      .prepare("INSERT INTO users (name,email,password_hash,role_id) VALUES (?,?,'x',?)")
-      .run(`А${++userNo}`, `a${userNo}@example.test`, adminRole).lastInsertRowid,
-  );
-  return { id, grant: importGrant({ user: { id }, via: 'mcp' }) };
+const TABLES = [
+  'deals',
+  'contacts',
+  'companies',
+  'activity',
+  'entity_activity',
+  'notes',
+  'custom_field_values',
+  'stages',
+  'pipelines',
+  'deal_stage_history',
+  'webhook_events',
+];
+
+// Настройки одного сервера остаются в окружении теста, поэтому следующий получает их все заново.
+const LIMITS = {
+  IMPORT_POOL_PAUSE_MS: '1',
+  IMPORT_POOL_WAITING: '',
+  IMPORT_PLAN_LIMIT_MS: '',
+  IMPORT_APPLY_LIMIT_MS: '',
+  IMPORT_TEST_SLEEP_MS: '',
 };
 
-// план с n строками, готов к расчёту; последняя строка может быть с плохим этапом
-function makePlan(n, { badLast = false, prefix = 'С' } = {}) {
-  const { id: admin, grant } = newAdmin();
-  const id = createPlan(db, admin, 'new_deals', SETTINGS);
-  for (let from = 0; from < n; from += 500) {
-    const rows = Array.from({ length: Math.min(500, n - from) }, (_, i) => ({
-      Название: `${prefix}${from + i}`,
-      Этап: badLast && from + i === n - 1 ? 'плохо' : '',
-    }));
-    addRows(db, id, admin, rows);
-  }
-  const plan = getPlan(db, id, admin);
-  return {
-    kind: 'new_deals',
-    planId: id,
-    settings: SETTINGS,
-    grant,
-    columns: JSON.parse(plan.columns_json),
-    rowsCount: n,
-    apply: false,
+async function open(name, env) {
+  const server = await openServer('import-pool-' + name, { ...LIMITS, ...env }, path => {
+    const db = createDb(path);
+    const pid = db.prepare("INSERT INTO pipelines (name,sort_order) VALUES ('Пул',0)").run().lastInsertRowid;
+    db.prepare("INSERT INTO stages (pipeline_id,name,color,sort_order,kind) VALUES (?,'База','#aaa',0,'active')").run(
+      pid,
+    );
+    db.close();
+  });
+  const { db, base } = server;
+  const role = db.prepare("SELECT id FROM roles WHERE kind='owner'").pluck().get();
+  let users = 0;
+  // Свой сотрудник на каждый план: больше трёх живых планов и двух расчётов разом у одного не бывает.
+  const member = () => {
+    const { lastInsertRowid: id } = db
+      .prepare("INSERT INTO users (name,email,password_hash,role_id) VALUES (?,?,'x',?)")
+      .run('Загрузчик', `m${++users}@example.test`, role);
+    const headers = personalKey(db, Number(id), 'mcp');
+    return async (method, path, body, status = 200) => {
+      const reply = await cookieClient(base).full(path, method, body, null, headers);
+      assert.equal(reply.status, status, JSON.stringify(reply.data));
+      return reply.data;
+    };
   };
+  // План с n строками, ещё не посчитан. У последней строки может быть плохой этап.
+  const plan = async (n, prefix, { badLast = false, send = member() } = {}) => {
+    const rows = Array.from({ length: n }, (_, i) => ({
+      Название: prefix + i,
+      Этап: badLast && i === n - 1 ? 'плохо' : '',
+    }));
+    const first = { kind: 'new_deals', settings: SETTINGS, rows: rows.slice(0, 500) };
+    const { plan_id: id } = await send('POST', '/import/plans', first, 201);
+    for (let from = 500; from < n; from += 500)
+      await send('POST', `/import/plans/${id}/rows`, { rows: rows.slice(from, from + 500) }, 201);
+    return {
+      id,
+      send,
+      compute: status => send('POST', `/import/plans/${id}/compute`, {}, status),
+      apply: status => send('POST', `/import/plans/${id}/apply`, {}, status),
+      status: () => db.prepare('SELECT status FROM import_plans WHERE id=?').pluck().get(id),
+      rows: () => db.prepare('SELECT COUNT(*) FROM import_plan_rows WHERE plan_id=?').pluck().get(id),
+    };
+  };
+  const count = table => db.prepare(`SELECT COUNT(*) FROM ${table}`).pluck().get();
+  const deals = () => count('deals');
+  // Запись сотрудника мимо загрузки: сколько миллисекунд она ждала.
+  const other = member();
+  const write = async () => {
+    const start = performance.now();
+    await other('POST', '/import/plans', { kind: 'new_deals', settings: SETTINGS, rows: [] }, 201).then(p =>
+      other('POST', `/import/plans/${p.plan_id}/cancel`, {}),
+    );
+    return performance.now() - start;
+  };
+  return { ...server, plan, count, deals, write };
 }
-const deals = () => db.prepare('SELECT COUNT(*) FROM deals').pluck().get();
-const status = id => db.prepare('SELECT status FROM import_plans WHERE id=?').pluck().get(id);
-const pool = (extra = {}) => createImportPool({ db, pauseMs: 0, ...extra });
 
-test('план 2000 строк: откат, в базе ничего, сводка есть', async () => {
-  const p = pool();
-  const job = makePlan(2000);
-  const before = deals();
-  const result = await p.run(job);
-  assert.equal(result.summary.сделок, 2000);
-  assert.equal(result.committed, false);
-  assert.equal(deals(), before, 'план ничего не пишет');
-  assert.equal(status(job.planId), 'ready');
-  const stored = JSON.parse(db.prepare('SELECT summary_json FROM import_plans WHERE id=?').pluck().get(job.planId));
-  assert.equal(stored.summary.сделок, 2000);
-  assert.equal(isWriting(), false);
-  assert.equal(
-    db.prepare('SELECT COUNT(*) FROM import_plan_rows WHERE plan_id=?').pluck().get(job.planId),
-    2000,
-    'строки живут до применения',
-  );
-});
+// Вставка такой сделки считает до миллиарда: применение заведомо застаётся в работе.
+const SLOW = `CREATE TRIGGER slow_deal AFTER INSERT ON deals WHEN NEW.name LIKE 'Медленно%' BEGIN
+  SELECT RAISE(ABORT,'досчитали') WHERE (WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1000000000)
+    SELECT max(i) FROM n) > 0;
+END`;
 
-test('применение: коммит, повтор вызова отдаёт тот же результат, второй расчёт не стартует', async () => {
-  const p = pool();
-  const job = makePlan(300, { prefix: 'П' });
-  const plan = await p.run(job);
-  const apply = { ...job, apply: true, expect: plan.summary };
-  const a = p.run(apply),
-    b = p.run(apply);
-  assert.equal(a, b, 'тот же расчёт, второй поток не запускается');
-  const [ra] = await Promise.all([a, b]);
-  assert.equal(ra.committed, true);
-  assert.equal(deals(), 300);
-  assert.equal(status(job.planId), 'applied');
-  assert.equal(
-    db.prepare('SELECT COUNT(*) FROM import_plan_rows WHERE plan_id=?').pluck().get(job.planId),
-    0,
-    'строки удалены после применения',
-  );
-  const stored = JSON.parse(db.prepare('SELECT result_json FROM import_plans WHERE id=?').pluck().get(job.planId));
-  assert.equal(stored.summary.сделок, 300);
-  assert.equal(p.stats().restarts, 0);
-});
+const crm = await open('main');
+const { db, plan, deals, write } = crm;
 
-test('расхождение плана и применения: откат и «постройте план заново»', async () => {
-  const p = pool();
-  const job = makePlan(5, { prefix: 'Р' });
-  const plan = await p.run(job);
-  db.prepare(
-    "INSERT INTO deals (name,stage_id,owner_id) VALUES ('Р0',(SELECT id FROM stages WHERE pipeline_id=? LIMIT 1),?)",
-  ).run(pid, admin);
-  const before = deals();
-  const r = await p.run({ ...job, apply: true, expect: plan.summary });
-  assert.match(r.mismatch, /База изменилась после плана/);
-  assert.equal(deals(), before);
-  assert.equal(status(job.planId), 'blocked');
-  assert.match(
-    JSON.parse(db.prepare('SELECT summary_json FROM import_plans WHERE id=?').pluck().get(job.planId)).problems[0].text,
-    /постройте план заново/,
-  );
-});
-
-test('ошибка на последней строке: откат целиком, поток освобождён', async () => {
-  const p = pool();
-  const job = makePlan(400, { badLast: true, prefix: 'Л' });
-  const before = deals();
-  const r = await p.run({ ...job, apply: true });
-  assert.equal(r.blocked, true);
-  assert.equal(r.problems[0].row, 400);
-  assert.equal(deals(), before);
-  assert.equal(status(job.planId), 'blocked');
-  assert.equal(p.writing(), false);
-  assert.equal(isWriting(), false);
-  assert.equal(p.stats().active, 0);
-  // непредвиденная ошибка потока
-  const j2 = makePlan(3, { prefix: 'Т' });
-  await assert.rejects(p.run({ ...j2, test: { throw: true } }), /Расчёт не удался/);
-  assert.equal(status(j2.planId), 'failed');
-  assert.equal(p.writing(), false);
-});
-
-test('поток упал (process.exit) во время применения: план failed, ворота открыты, следующий расчёт работает', async () => {
-  const p = pool();
-  const job = makePlan(50, { prefix: 'К' });
-  const before = deals();
-  await assert.rejects(p.run({ ...job, apply: true, test: { crash: true } }), /Расчёт не удался/);
-  assert.equal(status(job.planId), 'failed');
-  assert.equal(deals(), before, 'транзакция не завершена: данных нет');
-  assert.equal(isWriting(), false);
-  assert.equal(p.stats().restarts, 1);
-  const ok = await p.run(makePlan(10, { prefix: 'После' }));
-  assert.equal(ok.summary.сделок, 10);
-  // другие записи в основной поток после падения идут без ожидания блокировки
-  db.prepare("UPDATE pipelines SET name='Пул' WHERE id=?").run(pid);
-});
-
-test('очередь: четвёртый план при двух ждущих — отказ ImportBusyError', async () => {
-  const p = pool({ waiting: 2 });
-  const slow = { test: { sleepMs: 300 } };
-  const runs = [1, 2, 3].map(i => p.run({ ...makePlan(3, { prefix: `О${i}` }), ...slow }));
-  assert.equal(p.stats().waiting, 2);
-  await assert.rejects(p.run({ ...makePlan(3, { prefix: 'О4' }) }), e => e instanceof ImportBusyError);
-  const done = await Promise.all(runs);
-  assert.ok(done.every(r => r.summary.сделок === 3));
-});
-
-test('цикл событий не блокируется: таймер раз в 50 мс не опаздывает больше 200 мс на плане в 5000 строк', async () => {
-  const p = pool();
-  const job = makePlan(5000, { prefix: 'Ц' });
-  let last = performance.now(),
-    worst = 0;
-  const timer = setInterval(() => {
-    const now = performance.now();
-    worst = Math.max(worst, now - last - 50);
-    last = now;
-  }, 50);
-  const result = await p.run({ ...job, apply: true });
-  clearInterval(timer);
-  assert.equal(result.committed, true);
-  assert.ok(worst < 200, `таймер опоздал на ${Math.round(worst)} мс`);
-});
-
-test('план не пишет в базу ни строки и не держит блокировку записи (правка 1)', async () => {
-  const p = pool();
-  const job = makePlan(1500, { prefix: 'Бз' });
-  const tables = [
-    'deals',
-    'contacts',
-    'companies',
-    'activity',
-    'entity_activity',
-    'notes',
-    'custom_field_values',
-    'stages',
-    'pipelines',
-    'deal_stage_history',
-    'webhook_events',
-  ];
-  const counts = () => tables.map(t => db.prepare(`SELECT COUNT(*) FROM ${t}`).pluck().get());
+test('план 2000 строк ничего не пишет, применение пишет всё одной транзакцией и один раз', async () => {
+  const p = await plan(2000, 'С');
+  const counts = () => TABLES.map(crm.count);
   const before = counts();
-  const version = db.pragma('data_version', { simple: true });
-  const running = p.run({ ...job, test: { sleepMs: 400 } });
-  await new Promise(r => setTimeout(r, 150));
-  assert.equal(p.writing(), false, 'план: ворот записи нет');
-  assert.equal(isWriting(), false);
-  const t0 = performance.now();
-  db.prepare('UPDATE pipelines SET name=name WHERE id=?').run(pid); // запись основного потока идёт сразу, без ожидания
-  assert.ok(performance.now() - t0 < 100, 'запись не ждёт плана');
-  const result = await running;
-  assert.equal(result.summary.сделок, 1500);
-  assert.deepEqual(counts(), before, 'ни одной строки в базе');
-  // data_version меняют только коммиты других подключений: наша запись выше своя и не считается
-  assert.equal(db.pragma('data_version', { simple: true }), version, 'поток плана ничего не зафиксировал');
+  const ready = await p.compute();
+  assert.equal(ready.status, 'ready');
+  assert.equal(ready.summary.сделок, 2000);
+  assert.deepEqual(counts(), before, 'план ничего не пишет');
+  assert.equal(p.rows(), 2000, 'строки живут до применения');
+  // Два применения сразу: второе ждёт первое, а не запускает своё.
+  const [a, b] = await Promise.all([p.apply(), p.apply()]);
+  assert.equal(a.status, 'applied');
+  assert.deepEqual(a.result, b.result);
+  assert.deepEqual(a.summary, ready.summary);
+  assert.equal(deals(), before[0] + 2000);
+  assert.equal(p.rows(), 0, 'строки удалены после применения');
+  assert.deepEqual((await p.apply()).result, a.result, 'повтор отдаёт прежний результат');
+  assert.equal(deals(), before[0] + 2000);
 });
 
-test('предел времени: расчёт останавливается, откат, план failed с понятным текстом (правка 2)', async () => {
-  const p = pool({ planLimitMs: 250, applyLimitMs: 300 });
-  const planJob = makePlan(20, { prefix: 'Лим' });
-  await assert.rejects(p.run({ ...planJob, test: { sleepMs: 2500 } }), /слишком много времени/);
-  assert.equal(status(planJob.planId), 'failed');
-  const applyJob = makePlan(20, { prefix: 'Лим2' });
+test('база изменилась после плана: откат и «постройте план заново»', async () => {
+  const p = await plan(5, 'Р');
+  assert.equal((await p.compute()).status, 'ready');
+  db.prepare(
+    "INSERT INTO deals (name,stage_id,owner_id) VALUES ('Р0',(SELECT id FROM stages WHERE name='База'),1)",
+  ).run();
   const before = deals();
-  await assert.rejects(p.run({ ...applyJob, apply: true, test: { sleepMs: 2500 } }), /ничего не записано/);
-  assert.equal(status(applyJob.planId), 'failed');
-  assert.equal(deals(), before, 'применение по сроку откатилось');
-  assert.equal(isWriting(), false);
-  const ok = await p.run(makePlan(5, { prefix: 'Лим3' }));
-  assert.equal(ok.summary.сделок, 5, 'следующий расчёт работает');
+  const refusal = await p.apply(409);
+  assert.match(refusal.problems[0].text, /База изменилась после плана, постройте план заново/);
+  assert.equal(deals(), before);
+  assert.equal(p.status(), 'blocked');
 });
 
-test('у сотрудника не больше одного расчёта; между задачами пауза с открытыми воротами (правка 5)', async () => {
-  const p = pool({ pauseMs: 400 });
-  const first = makePlan(3, { prefix: 'Од1' });
-  const running = p.run({ ...first, test: { sleepMs: 200 } });
-  await assert.rejects(p.run({ ...first, apply: true }), /уже идёт расчёт или применение/);
-  assert.equal((await running).summary.сделок, 3);
-  // две задачи двух сотрудников подряд: между ними окно, где запись открыта
-  const a = makePlan(2, { prefix: 'Па1' }),
-    b = makePlan(2, { prefix: 'Па2' });
-  const ra = p.run({ ...a, apply: true }),
-    rb = p.run({ ...b, apply: true });
-  await ra;
-  assert.equal(p.writing(), false, 'после первой задачи ворота открыты');
-  await new Promise(r => setTimeout(r, 100));
-  assert.equal(p.writing(), false, 'пауза: следующая задача ещё не началась');
-  await rb;
+test('ошибка на последней строке: план с ней не готов, сбой применения откатывает всё', async () => {
+  const bad = await plan(400, 'Л', { badLast: true });
+  const blocked = await bad.compute();
+  assert.equal(blocked.status, 'blocked');
+  assert.equal(blocked.problems[0].row, 400);
+  await bad.apply(409);
+
+  const p = await plan(400, 'Т');
+  await p.compute();
+  const before = deals();
+  db.exec("CREATE TRIGGER last_deal BEFORE INSERT ON deals WHEN NEW.name='Т399' BEGIN SELECT RAISE(ABORT,'сбой'); END");
+  try {
+    assert.match((await p.apply(409)).error, /Расчёт не удался/);
+  } finally {
+    db.exec('DROP TRIGGER last_deal');
+  }
+  assert.equal(p.status(), 'failed');
+  assert.equal(deals(), before);
+  assert.ok((await write()) < 1000, 'ворота записи открыты');
+});
+
+test('процесс погиб посреди применения: ничего не записано, следующий расчёт работает', async () => {
+  const p = await plan(50, 'Медленно');
+  await p.compute();
+  const before = deals();
+  db.exec(SLOW);
+  const applying = p.apply(409);
+  await killWorker(crm.pid, '--import');
+  assert.match((await applying).error, /Расчёт не удался/);
+  db.exec('DROP TRIGGER slow_deal');
+  assert.equal(p.status(), 'failed');
+  assert.equal(deals(), before);
+  assert.ok((await write()) < 1000);
+  assert.equal((await (await plan(10, 'После')).compute()).summary.сделок, 10);
+});
+
+test('применение не уложилось в срок: откат, план не удался, следующий расчёт работает', async () => {
+  const slow = await open('apply-limit', { IMPORT_APPLY_LIMIT_MS: '400' });
+  const p = await slow.plan(20, 'Медленно');
+  await p.compute();
+  slow.db.exec(SLOW);
+  assert.match((await p.apply(409)).error, /Расчёт не удался/);
+  slow.db.exec('DROP TRIGGER slow_deal');
+  assert.equal(p.status(), 'failed');
+  assert.equal(slow.deals(), 0);
+  assert.ok((await slow.write()) < 1000);
+  const next = await slow.plan(5, 'Срок');
+  await next.compute();
+  assert.equal((await next.apply()).status, 'applied');
+  await slow.close();
+});
+
+test('план не уложился в срок: не удался, место в очереди свободно', async () => {
+  const slow = await open('plan-limit', { IMPORT_PLAN_LIMIT_MS: '300', IMPORT_TEST_SLEEP_MS: '60000' });
+  for (const prefix of ['А', 'Б']) {
+    const p = await slow.plan(3, prefix);
+    const view = await p.compute();
+    assert.equal(view.status, 'failed');
+    assert.match(view.next, /Расчёт не удался/);
+  }
+  await slow.close();
+});
+
+test('очередь: одна задача в работе и две ждут, четвёртой отказ; у сотрудника один расчёт', async () => {
+  const slow = await open('queue', { IMPORT_TEST_SLEEP_MS: '700', IMPORT_POOL_WAITING: '2' });
+  const plans = [];
+  for (const prefix of ['О1', 'О2', 'О3', 'О4']) plans.push(await slow.plan(3, prefix));
+  const second = await slow.plan(1, 'Второй', { send: plans[0].send });
+  const running = plans.slice(0, 3).map(p => p.compute());
+  await waitFor(() => plans.slice(0, 3).every(p => p.status() === 'computing'));
+  assert.match((await second.compute(409)).error, /уже идёт расчёт или применение/);
+  await plans[3].compute(503);
+  assert.ok((await slow.write()) < 500, 'запись не ждёт плана');
+  assert.equal(plans[0].status(), 'computing');
+  const done = await Promise.all(running);
+  assert.ok(done.every(r => r.summary.сделок === 3));
+  assert.equal((await plans[3].compute()).summary.сделок, 3, 'место освободилось');
+  await slow.close();
+});
+
+test('между двумя применениями из очереди запись открыта', async () => {
+  const slow = await open('pause', { IMPORT_POOL_PAUSE_MS: '1500', IMPORT_TEST_SLEEP_MS: '300' });
+  const [a, b, c] = [await slow.plan(2, 'Па'), await slow.plan(2, 'Пб'), await slow.plan(1, 'Пв')];
+  await a.compute();
+  await b.compute();
+  // Оба применения встают в очередь, пока идёт чужой расчёт: у применения запись уже закрыта.
+  const plan = c.compute();
+  await waitFor(() => c.status() === 'computing');
+  const first = a.apply();
+  await waitFor(() => a.status() === 'applying');
+  const second = b.apply();
+  await waitFor(() => b.status() === 'applying');
+  await Promise.all([plan, first]);
+  assert.ok((await slow.write()) < 1000, 'запись прошла в паузе');
+  assert.equal(slow.deals(), 2, 'вторая задача ещё не началась');
+  await second;
+  assert.equal(slow.deals(), 4);
+  await slow.close();
 });

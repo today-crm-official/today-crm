@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
-import { checkSkin } from '../src/skins/skin-check.js';
+import { checkSkin } from '../src/skins/skin-check.ts';
 
 const base = { format: 1, name: 'Проба' };
 

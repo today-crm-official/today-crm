@@ -1,4 +1,4 @@
-/* быстрое окно сделки справа внизу (src/DealQuickPanel.jsx): размер постоянный, шесть полос
+/* быстрое окно сделки справа внизу (src/DealQuickPanel.tsx): размер постоянный, шесть полос
    на своих местах — шапка, контакт, этап и связь, состояние, задачи (прокрутка внутри), новая задача */
 .dqp {
   position: fixed;
@@ -411,7 +411,7 @@
   overscroll-behavior: contain;
   border-top: 1px solid var(--line);
 }
-/* пружинка у края, как в Safari на iPhone (src/use-spring-scroll.js): сдвиг ведёт скрипт кадр за кадром, transform —
+/* пружинка у края, как в Safari на iPhone (src/use-spring-scroll.ts): сдвиг ведёт скрипт кадр за кадром, transform —
    только пока список оттянут, чтобы окна position: fixed внутри строк стояли на своих местах */
 .dqp-body.is-pulled > :not(.dqp-refresh) {
   transform: translate3d(0, var(--pull, 0), 0);

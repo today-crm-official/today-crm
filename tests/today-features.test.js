@@ -60,7 +60,7 @@ test('today CRM: этап вставляется на место и удаляе
     await request(`/deals/${deal.id}/position`, 'PUT', { board_position: 'x' }, 400);
 
     // поиск по всем полям: телефон контакта в любом написании, текст примечания
-    const person = await request('/contacts', 'POST', { name: 'Поисковый Контакт', phone: '+7 915 256-44-54' }, 201);
+    const person = await request('/contacts', 'POST', { name: 'Поисковый Контакт', phone: '+7 999 000-44-54' }, 201);
     const found = await request(
       '/deals',
       'POST',
@@ -69,7 +69,7 @@ test('today CRM: этап вставляется на место и удаляе
     );
     await request(`/deals/${found.id}/notes`, 'POST', { body: 'ждёт концепцию зеленого цвета' }, 201);
     assert.ok(
-      (await request(`/deals?pipeline_id=${pipeline.id}&q=${encodeURIComponent('9152564454')}`)).some(
+      (await request(`/deals?pipeline_id=${pipeline.id}&q=${encodeURIComponent('9990004454')}`)).some(
         d => d.id === found.id,
       ),
     );
@@ -83,13 +83,13 @@ test('today CRM: этап вставляется на место и удаляе
         d => d.id === found.id,
       ),
     );
-    assert.equal((await request(`/search?q=${encodeURIComponent('915 256-44')}`)).contacts[0].id, person.id);
+    assert.equal((await request(`/search?q=${encodeURIComponent('999 000-44')}`)).contacts[0].id, person.id);
 
     // задача с файлом сделки
     const upload = await request(
       `/attachments/deal/${deal.id}`,
       'POST',
-      // настоящий PNG 1×1: картинки сервер пересохраняет (server/image-clean.js)
+      // настоящий PNG 1×1: картинки сервер пересохраняет (crm-server/src/picture.rs)
       Buffer.from(
         'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
         'base64',

@@ -4,9 +4,10 @@
 // шаблонные строки `…${x}…` — в t('… {0} …', { 0: x }). Строки в обычном коде (массивы, сравнения с данными базы,
 // тексты ошибок) не трогает: их проверяют руками — часть из них данные («Связаться» — тип задачи в базе).
 //   node scripts/i18n-wrap.mjs src/Файл.jsx …     — переписать файлы
-//   node scripts/i18n-wrap.mjs --report src/*.jsx  — только показать оставшиеся русские строки в коде
+//   node scripts/i18n-wrap.mjs --report src/*.{jsx,tsx}  — только показать оставшиеся русские строки в коде
 import { readFileSync, writeFileSync } from 'node:fs';
-import { parseSync, traverse } from '@babel/core';
+import { traverse } from '@babel/core';
+import { parse } from './i18n-parse.mjs';
 
 const RU = /[А-Яа-яЁё]/;
 const SKIP_ATTR = new Set([
@@ -123,13 +124,7 @@ function inJsx(path) {
 let total = 0;
 for (const file of files) {
   const code = readFileSync(file, 'utf8');
-  const ast = parseSync(code, {
-    filename: file,
-    babelrc: false,
-    configFile: false,
-    sourceType: 'module',
-    parserOpts: { plugins: ['jsx'] },
-  });
+  const ast = parse(code, file);
   const edits = [];
   const left = [];
   // своя переменная t в файле (t => …, const t = …) спрятала бы импорт — тогда функция перевода зовётся tr
@@ -141,7 +136,7 @@ for (const file of files) {
   });
   const T = /import \{[^}]*\bt as tr\b/.test(code)
     ? 'tr'
-    : /import \{[^}]*\bt\b[^}]*\} from '\.\/i18n\.js'/.test(code)
+    : /import \{[^}]*\bt\b[^}]*\} from '\.\/i18n\.ts'/.test(code)
       ? 't'
       : shadow
         ? 'tr'
@@ -205,9 +200,9 @@ for (const file of files) {
     out = out.slice(0, s) + text + out.slice(e);
     lastStart = s;
   }
-  if (!/from '\.\/i18n\.js'/.test(out)) {
+  if (!/from '\.\/i18n\.ts'/.test(out)) {
     const firstImport = out.search(/^import /m);
-    const line = T === 'tr' ? "import { t as tr } from './i18n.js';\n" : "import { t } from './i18n.js';\n";
+    const line = T === 'tr' ? "import { t as tr } from './i18n.ts';\n" : "import { t } from './i18n.ts';\n";
     out = firstImport >= 0 ? out.slice(0, firstImport) + line + out.slice(firstImport) : line + out;
   }
   writeFileSync(file, out);

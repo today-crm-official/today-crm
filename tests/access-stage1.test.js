@@ -4,27 +4,14 @@
 // отключённый не становится ответственным. Всё — запросами к серверу.
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { openServer } from './api-harness.mjs';
+import { legacyDuplicates } from './dup-legacy.mjs';
+import { hashPassword, createDb } from './crm-kit.mjs';
 
-const dir = mkdtempSync(join(tmpdir(), 'today-crm-stage1-'));
+const { db, base, dir, close } = await openServer('stage1');
 const dbPath = join(dir, 'crm.db');
-process.env.DATABASE_PATH = dbPath;
-process.env.UPLOAD_DIR = join(dir, 'uploads');
-process.env.NODE_ENV = 'test';
-const { app, db } = await import('../server/index.js');
-const { legacyDuplicates } = await import('./dup-legacy.mjs');
-const { hashPassword } = await import('../server/core.js');
-const { createDb } = await import('../server/db.js');
-
-const server = app.listen(0, '127.0.0.1');
-await new Promise(resolve => server.once('listening', resolve));
-const base = `http://127.0.0.1:${server.address().port}/api`;
-after(() => {
-  server.close();
-  rmSync(dir, { recursive: true, force: true });
-});
+after(close);
 
 const DENIED = { error: 'Нет прав на это действие' };
 // гость появляется только по приглашению; гость и сотрудник не переходят друг в друга

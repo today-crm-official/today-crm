@@ -3,7 +3,8 @@
 // (база из scripts/seed-scale.mjs) и работают как люди, с паузами «на подумать». Без сторонних пакетов.
 //   node scripts/load/run.mjs --base http://127.0.0.1:3001 --users 50 --heavy 1 --minutes 10 --warmup 2 --out r.json
 // --heavy 1: load01 (администратор) по кругу строит тяжёлые отчёты и выгрузку, остальные работают как обычно.
-// Итог: сводка по действиям (p50/p95/p99, ошибки) и снимок /api/_load/metrics сервера (нужен LOAD_METRICS=1).
+// --heavy 3 — то же делают первые трое.
+// Итог: сводка по действиям (p50/p95/p99, ошибки). Память и процессор сервера смотрите в docker stats.
 // --chat 1: ещё сценарий окна чата (scripts/load/chat.mjs): у каждого менеджера ждущий запрос и окно чата, мостик шлёт
 // --chat-rate сообщений в секунду (20), пятеро слушают записи с местного сервиса (--media-host, у сервера
 // TODAY_CRM_COMMS_MEDIA_ALLOWED_HOSTS). Время chat_wait — время ожидания события (до 25 с), а не скорость ответа.
@@ -44,14 +45,21 @@ function makeUser(base, session, samples, recording) {
       error = '',
       data = null;
     try {
-      const r = await fetch(base + path, {
-        method,
-        headers: {
-          Cookie: session.cookie,
-          ...(body ? { 'Content-Type': 'application/json', Origin: base } : {}),
-        },
-        body: body ? JSON.stringify(body) : undefined,
-      });
+      // отказ очереди отчётов браузер пережидает (src/api.ts): время — от щелчка до готового отчёта
+      let r;
+      for (;;) {
+        r = await fetch(base + path, {
+          method,
+          headers: {
+            Cookie: session.cookie,
+            ...(body ? { 'Content-Type': 'application/json', Origin: base } : {}),
+          },
+          body: body ? JSON.stringify(body) : undefined,
+        });
+        if (r.headers.get('x-queue') !== '1') break;
+        await r.text();
+        await sleep(Number(r.headers.get('retry-after')) * 1000);
+      }
       status = r.status;
       const text = await r.text();
       if (r.ok && r.headers.get('content-type')?.includes('json')) data = JSON.parse(text);
@@ -109,7 +117,6 @@ export async function runLoad({
     const list = (await admin.call('setup', `/api/stages?pipeline_id=${id}`)) || [];
     stages[id] = list.filter(s => s.kind === 'active').map(s => s.id);
   }
-  await admin.call('setup', '/api/_load/reset', 'POST', {});
 
   const worker = async (session, index) => {
     const rnd = makeRnd(1000 + index);
@@ -136,7 +143,7 @@ export async function runLoad({
     await ACTIONS[0].run(u, rnd);
     let k = 0;
     while (Date.now() < endAt) {
-      if (heavy && index === 0) await HEAVY[k++ % HEAVY.length](u);
+      if (index < heavy) await HEAVY[k++ % HEAVY.length](u);
       else await pickAction(rnd).run(u, rnd);
       await sleep(think[0] + rnd() * (think[1] - think[0]));
     }
@@ -162,12 +169,10 @@ export async function runLoad({
     ),
   );
   await chatRun?.done;
-  const server = await admin.call('setup', '/api/_load/metrics');
   return {
     at: new Date().toISOString(),
     options: { users, heavy, minutes, warmup, think, chat, chatRate },
     summary: summarize(samples),
-    server,
   };
 }
 
@@ -194,5 +199,4 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
     console.log(
       `${action.padEnd(14)} n=${s.n} p50=${s.p50} p95=${s.p95} p99=${s.p99} 429=${s.s429} 503=${s.s503} 5xx=${s.s5xx} 4xx=${s.s4xx}`,
     );
-  if (result.server) console.log(`сервер: rss ${result.server.rss_mb} МБ, задержка p99 ${result.server.lag?.p99} мс`);
 }

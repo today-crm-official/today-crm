@@ -278,7 +278,7 @@
   padding: 0;
 }
 
-/* новый контакт в карточке сделки (DealContactCreate.jsx) — как раскрытый контакт: подписи слева, поля справа */
+/* новый контакт в карточке сделки (DealContactCreate.tsx) — как раскрытый контакт: подписи слева, поля справа */
 .deal-contact-new {
   margin-bottom: var(--space-8);
   border: 1px solid var(--accent-line);

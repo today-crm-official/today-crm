@@ -1,30 +1,34 @@
-// Сверка с Python: на одинаковых копиях одной базы скрипты tools/import/sheet_new_deals.py и
-// sheet_update_deals.py и серверные движки JS дают одну и ту же базу (без времён и источника via). Известные расхождения
-// (регистр юникода) — отдельным тестом. Тест пропускается, если нет python3.
+// Снимок двух загрузок на чистой базе с вымышленными данными. Для всех ролей строки свои,
+// поэтому сводки и содержимое 13 таблиц должны совпасть с результатом прежних загрузчиков.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import Database from 'better-sqlite3';
-import { createDb } from '../server/db.js';
-import { usePolicyDb, importGrant } from '../server/access/policy.js';
-import { parseSettings } from '../server/import/settings.js';
-import { registerImportFunctions } from '../server/import/db-functions.js';
-import { computePlan } from '../server/import/run.js';
+import { readFileSync } from 'node:fs';
+import { cookieClient, openServer } from './api-harness.mjs';
+import { createDb } from './crm-kit.mjs';
+import { importRuns } from './import-helpers.mjs';
 
-const hasPython = spawnSync('python3', ['--version']).status === 0;
-const opts = { skip: hasPython ? false : 'нет python3' };
-process.env.NODE_ENV = 'test';
-const dir = mkdtempSync(join(tmpdir(), 'today-import-parity-'));
-process.on('exit', () => rmSync(dir, { recursive: true, force: true }));
+const golden = JSON.parse(readFileSync(new URL('./import-parity-golden.json', import.meta.url), 'utf8'));
 const ACTOR = 'import@example.test';
 
-// базовая база: сотрудник-актёр, свои поля, воронка «Образец» с этапами, пара существующих контактов и сделок
-function baseDb(name) {
-  const path = join(dir, name);
-  const db = createDb(path);
+// Сервер на базе, где сотрудник-загрузчик, свои поля, воронка «Образец» с этапами, пара контактов и сделок.
+// Все строки заводятся до запуска: номера записей входят в снимок.
+async function baseDb(name, { empty = false, role } = {}) {
+  let ids;
+  const { base, db, close } = await openServer('import-parity-' + name, { IMPORT_POOL_PAUSE_MS: '1' }, path => {
+    ids = fill(createDb(path), empty);
+  });
+  if (role) limit(db, role);
+  const call = async (_, method, path, body, headers) => {
+    const { status, data } = await cookieClient(base).full(path, method, body, null, headers);
+    return { status, body: data };
+  };
+  const actor = db.prepare('SELECT id FROM users WHERE email=?').pluck().get(ACTOR);
+  const send = importRuns(db, call, actor);
+  const run = (kind, conf, rows, { apply = true } = {}) => send(kind, conf, rows, { apply });
+  return { db, ids, run, close };
+}
+
+function fill(db, empty) {
   const role = db.prepare("SELECT id FROM roles WHERE kind='owner'").pluck().get();
   db.prepare("INSERT INTO users (name,email,password_hash,role_id) VALUES ('Импорт',?,'h',?)").run(ACTOR, role);
   for (const [e, n, t] of [
@@ -52,6 +56,10 @@ function baseDb(name) {
     ['Успешно реализовано', 'won'],
     ['Закрыто и не реализовано', 'lost'],
   ]);
+  if (empty) {
+    db.close();
+    return [];
+  }
   const p2 = mk('Мероприятие', [
     ['найти тг', 'active'],
     ['Пишем', 'active'],
@@ -77,7 +85,7 @@ function baseDb(name) {
     deal('Закрытая — Пётр', p1, 'Успешно реализовано'),
   ];
   db.close();
-  return { path, ids };
+  return ids;
 }
 
 // выгрузка таблиц без времён и источника
@@ -98,8 +106,7 @@ const TABLES = [
 ];
 // first_name и last_name: сервер раскладывает имя, как браузерная загрузка CSV (nameParts), Python кладёт всё в имя (правка 19)
 const SKIP = new Set(['created_at', 'updated_at', 'via', 'first_name', 'last_name']);
-function dump(path) {
-  const db = new Database(path, { readonly: true });
+function dump(db) {
   const out = {};
   for (const table of TABLES) {
     const cols = db
@@ -108,6 +115,8 @@ function dump(path) {
       .map(c => c.name)
       .filter(c => !SKIP.has(c));
     const rows = db.prepare(`SELECT ${cols.join(',')} FROM ${table} ORDER BY ${cols.join(',')}`).all();
+    // метка слияния появилась в схеме после снимка: у загруженных записей она всегда пуста
+    for (const r of rows) if (r.merged_into === null) delete r.merged_into;
     // варианты списка: Python пишет JSON с пробелами после запятых, сервер — компактно (разница только в записи)
     if (table === 'custom_fields') for (const r of rows) r.options_json = JSON.stringify(JSON.parse(r.options_json));
     // текст ленты: у Python «(<файл>)», у сервера «через агента (план N)»
@@ -116,78 +125,64 @@ function dump(path) {
         ? rows.map(r => ({ ...r, event: r.event.replace(/^(Сделка создана: загрузка из таблицы).*$/, '$1') }))
         : rows;
   }
-  db.close();
   return out;
 }
-const csv = rows => {
-  const cols = Object.keys(rows[0]);
-  const q = v => (/[",\n]/.test(v) ? `"${String(v).replaceAll('"', '""')}"` : v);
-  return [cols.join(','), ...rows.map(r => cols.map(c => q(r[c] ?? '')).join(','))].join('\n') + '\n';
-};
-function python(script, conf, rows, db) {
-  const c = join(dir, 'conf.json'),
-    r = join(dir, 'rows.csv');
-  writeFileSync(c, JSON.stringify(conf));
-  writeFileSync(r, csv(rows));
-  const run = spawnSync('python3', ['-I', join(process.cwd(), 'tools/import', script), c, r, db, '--apply'], {
-    encoding: 'utf8',
-  });
-  assert.equal(run.status, 0, run.stderr);
-  return JSON.parse(run.stdout);
-}
-function js(kind, conf, rows, path, { role = null } = {}) {
-  const db = createDb(path);
-  usePolicyDb(db);
-  const userId = db.prepare('SELECT id FROM users WHERE email=?').pluck().get(ACTOR);
-  // роль сотрудника: «own» — «Менеджер» (только свои сделки) с правами загрузки; данные базы его собственные, поэтому
-  // результат тот же, что у Python, который ролей не знает
-  if (role) {
-    const scope = db
-      .prepare(`SELECT id FROM roles WHERE name='${role === 'own' ? 'Менеджер' : 'Руководитель отдела'}'`)
-      .pluck()
-      .get();
-    db.prepare('UPDATE roles SET rights_json=? WHERE id=?').run(
-      JSON.stringify([
-        'deals.import',
-        'contacts.import',
-        'deals.edit',
-        'contacts.edit',
-        'contacts.create',
-        'see.contact_details',
-        'settings.pipelines',
-        'api.mcp',
-      ]),
-      scope,
-    );
-    db.prepare('UPDATE users SET role_id=? WHERE id=?').run(scope, userId);
-  }
-  const { settings, errors } = parseSettings(kind, conf);
-  assert.deepEqual(errors, []);
-  registerImportFunctions(db, { actor: userId, quiet: kind === 'new_deals' });
-  const columns = [...new Set(rows.flatMap(r => Object.keys(r)))];
-  const result = computePlan({
-    db,
-    kind,
-    planId: 1,
-    settings,
-    grant: importGrant({ user: { id: userId }, via: 'mcp' }),
-    rows,
-    columns,
-    apply: true,
-  });
-  db.close();
-  return result;
-}
-// две одинаковые копии
-function twins(name) {
-  const a = baseDb(`${name}-py.db`);
-  const b = join(dir, `${name}-js.db`);
-  copyFileSync(a.path, b);
-  return { py: a.path, js: b, ids: a.ids };
+// Роль сотрудника: «own» — «Менеджер» (только свои сделки) с правами загрузки. Данные базы его собственные,
+// поэтому результат тот же, что у прежнего загрузчика, который ролей не знает.
+function limit(db, role) {
+  const scope = db
+    .prepare('SELECT id FROM roles WHERE name=?')
+    .pluck()
+    .get(role === 'own' ? 'Менеджер' : 'Руководитель отдела');
+  db.prepare('UPDATE roles SET rights_json=? WHERE id=?').run(
+    JSON.stringify([
+      'deals.import',
+      'contacts.import',
+      'deals.edit',
+      'contacts.edit',
+      'contacts.create',
+      'see.contact_details',
+      'settings.pipelines',
+      'api.mcp',
+    ]),
+    scope,
+  );
+  db.prepare('UPDATE users SET role_id=? WHERE email=?').run(scope, ACTOR);
 }
 
-const newDeals = role => () => {
-  const { py, js: jsPath } = twins('new' + role);
+function compareSummary(r, reference, db, rows) {
+  assert.deepEqual(r.problems, []);
+  const { записано, строки, ...summary } = reference;
+  assert.equal(r.committed, записано);
+  if (строки) {
+    // В отчёте сервера этапы названы, в прежней сводке у них номера. В образцах остались номера сделок.
+    summary['этапы созданы'] = summary['этапы созданы'].map(({ воронка, этап }) => ({
+      воронка: db.pipelines.find(p => p.id === воронка).name,
+      этап: db.stages.find(s => s.id === этап).name,
+    }));
+    summary['строк без сделок'] = summary['строки без сделок'].length;
+    summary['строки без сделок'] = summary['строки без сделок'].map(
+      label => rows.findIndex(row => row.Имя === label) + 1,
+    );
+    assert.deepEqual(
+      r.samples.строки,
+      строки.map(({ строка, сделки }) => ({ строка, сделки: сделки.map(d => d.сделка) })),
+    );
+  }
+  assert.deepEqual(r.summary, summary);
+}
+
+// Сверяем и повтор. По нему видно, что пустые поля дописались один раз, а теги и связи не задвоились.
+async function compare(kind, conf, rows, { db, run, close }, expected) {
+  for (const reference of [expected.summary, expected.repeat]) {
+    const r = await run(kind, conf, rows);
+    assert.deepEqual(dump(db), expected.db);
+    compareSummary(r, reference, expected.db, rows);
+  }
+  await close();
+}
+
+function newScenario() {
   const rows = [
     {
       Компания: 'Ромашка',
@@ -259,39 +254,24 @@ const newDeals = role => () => {
     note: ['Заметка'],
     skip_values: ['не нашла'],
   };
-  const dry = python('sheet_new_deals.py', { ...conf, actor: ACTOR }, rows, py);
-  const r = js('new_deals', conf, rows, jsPath, { role: role === 'admin' ? null : role });
-  assert.deepEqual(r.problems, []);
-  assert.deepEqual(dump(jsPath), dump(py));
-  for (const key of [
-    'строк',
-    'воронка создана',
-    'компаний новых',
-    'компаний найдено',
-    'контактов новых',
-    'контактов найдено',
-    'сделок',
-    'пропущено (уже есть)',
-  ])
-    assert.deepEqual(r.summary[key], dry[key], key);
-  assert.deepEqual(r.summary['по этапам'], dry['по этапам']);
-  // повтор: обе стороны ничего не меняют
-  const before = dump(jsPath);
-  python('sheet_new_deals.py', { ...conf, actor: ACTOR }, rows, py);
-  js('new_deals', conf, rows, jsPath, { role: role === 'admin' ? null : role });
-  assert.deepEqual(dump(jsPath), before);
-  assert.deepEqual(dump(jsPath), dump(py));
+  return { rows, conf };
+}
+
+const newDeals = role => async () => {
+  const { rows, conf } = newScenario();
+  await compare('new_deals', conf, rows, await baseDb('new', { role }), golden.new);
 };
 
-const updateDeals = role => () => {
-  const { py, js: jsPath, ids } = twins('upd' + role);
+const updateDeals = role => async () => {
+  const crm = await baseDb('update', { role });
+  const { ids } = crm;
   const rows = [
     {
       Имя: 'Анна',
       'Сделка 1': String(ids[0]),
       'Сделка 2': String(ids[1]),
       WhatsApp: '89161112233',
-      Почта: 'Anna@Example.RU',
+      Почта: 'Anna@Example.TEST',
       Telegram: '@anna',
       ДР: '12.03.1990',
     },
@@ -317,92 +297,123 @@ const updateDeals = role => () => {
       create_name: 'Имя',
     },
   };
-  const dry = python('sheet_update_deals.py', { ...conf, actor: ACTOR }, rows, py);
-  const r = js('update_deals', conf, rows, jsPath, { role: role === 'admin' ? null : role });
-  assert.deepEqual(r.problems, []);
-  assert.deepEqual(dump(jsPath), dump(py));
-  for (const key of [
-    'строк',
-    'сделок найдено',
-    'переведено',
-    'уже на этапе',
-    'закрытые пропущены',
-    'тег поставлен',
-    'контактов создано',
-    'полей контакта дописано',
-    'полей уже было',
-  ])
-    assert.equal(r.summary[key], dry[key], key);
-  assert.equal(r.summary['этапы созданы'].length, dry['этапы созданы'].length);
-  const before = dump(jsPath);
-  python('sheet_update_deals.py', { ...conf, actor: ACTOR }, rows, py);
-  js('update_deals', conf, rows, jsPath, { role: role === 'admin' ? null : role });
-  assert.deepEqual(dump(jsPath), before);
-  assert.deepEqual(dump(jsPath), dump(py));
+  await compare('update_deals', conf, rows, crm, golden.update);
 };
-for (const role of ['admin', 'own', 'group']) {
-  test(`новые сделки: Python и JS дают одну и ту же базу (роль ${role})`, opts, newDeals(role));
-  test(`обновление: Python и JS дают одну и ту же базу (роль ${role})`, opts, updateDeals(role));
+for (const role of [null, 'own', 'group']) {
+  test(`новые сделки: сводка и база совпадают со снимком (роль ${role ?? 'владелец'})`, newDeals(role));
+  test(`обновление: сводка и база совпадают со снимком (роль ${role ?? 'владелец'})`, updateDeals(role));
 }
 
-test('расхождение: компания с другим регистром кириллицы — у Python две, у сервера одна', opts, () => {
-  const { py, js: jsPath } = twins('case');
+test('расхождение: компания с другим регистром кириллицы — у Python две, у сервера одна', async () => {
+  const { run, close } = await baseDb('case');
   const rows = [
     { Н: 'р1', К: 'ЗАО Ромашка' },
     { Н: 'р2', К: 'зао ромашка' },
   ];
   const conf = { pipeline: 'Образец', deal_name: '{Н}', company: { name: 'К' } };
-  const dry = python('sheet_new_deals.py', { ...conf, actor: ACTOR }, rows, py);
-  const r = js('new_deals', conf, rows, jsPath);
-  assert.equal(dry['компаний новых'], 2, 'Python: SQL lower() только латиница');
+  const r = await run('new_deals', conf, rows);
+  await close();
+  assert.equal(golden.caseCompanies, 2, 'Python: SQL lower() только латиница');
   assert.equal(r.summary['компаний новых'], 1, 'сервер: регистр как в браузере');
 });
 
-test('расхождения пп. 14–18 правок: сервер строже Python, ожидаемое задано явно', opts, () => {
-  const { py, js: jsPath, ids } = twins('strict');
+test('бюджет, дата, отказ и пустое имя: сервер строже прежнего загрузчика', async () => {
+  const { db, ids, run, close } = await baseDb('strict');
+  const ref = golden.strict;
   // 14 бюджет: «1 500,50» — Python склеивает цифры (150050), сервер округляет как браузерная загрузка CSV (1501)
   const price = [{ Н: 'Бюджет', Б: '1 500,50' }];
   const pc = { pipeline: 'Образец', deal_name: '{Н}', price: 'Б' };
-  python('sheet_new_deals.py', { ...pc, actor: ACTOR }, price, py);
-  js('new_deals', pc, price, jsPath);
-  assert.equal(
-    new Database(py, { readonly: true }).prepare("SELECT price FROM deals WHERE name='Бюджет'").pluck().get(),
-    150050,
-  );
-  assert.equal(
-    new Database(jsPath, { readonly: true }).prepare("SELECT price FROM deals WHERE name='Бюджет'").pluck().get(),
-    1501,
-  );
+  const budget = await run('new_deals', pc, price);
+  assert.equal(budget.committed, true);
+  assert.equal(ref.price, 150050);
+  assert.equal(dump(db).deals.find(d => d.name === 'Бюджет').price, 1501);
   // 16 дата «30.02.2026»: Python пишет значение как есть мимо правил поля, сервер отвечает проблемой строки с названием поля
   const bday = [{ Н: 'Дата', Т: '@x', ДР: '30.02.2026' }];
   const dc = { pipeline: 'Образец', deal_name: '{Н}', contact: { name: 'Н', 'field:день рождения': 'ДР' } };
-  python('sheet_new_deals.py', { ...dc, actor: ACTOR }, bday, py);
-  const r = js('new_deals', dc, bday, jsPath);
+  assert.equal(ref.date, '2026-02-30');
+  const r = await run('new_deals', dc, bday);
   assert.equal(r.blocked, true);
   assert.match(r.problems[0].text, /Поле «день рождения»/);
   // 17 этап отказа как цель: Python переводит без причины, сервер требует lost_reason
   const lost = [{ Н: 'Имя', Д: String(ids[2]) }];
   const lc = { find: { deal_id: 'Д', pipelines: ['Образец'] }, stage: 'Закрыто и не реализовано' };
-  python('sheet_update_deals.py', { ...lc, actor: ACTOR }, lost, py);
-  const l = js('update_deals', lc, lost, jsPath);
+  assert.equal(ref.loss, '');
+  const l = await run('update_deals', lc, lost);
   assert.equal(l.blocked, true);
   assert.match(l.problems[0].text, /lost_reason/);
   // 18 create_name «-»: Python создаёт контакт с именем «-», сервер контакт не создаёт
-  const dash = [{ Н: 'Имя', Д: String(ids[3]) }];
+  const dash = [{ Н: '-', Д: String(ids[3]) }];
   const cc = { find: { deal_id: 'Д', pipelines: ['Образец'] }, skip_closed: false, contact: { create_name: 'Н' } };
-  const pyBefore = new Database(py, { readonly: true })
-    .prepare("SELECT COUNT(*) FROM contacts WHERE name='-'")
-    .pluck()
-    .get();
-  python('sheet_update_deals.py', { ...cc, actor: ACTOR }, [{ Н: '-', Д: dash[0].Д }], py);
-  const dashRun = js('update_deals', cc, [{ Н: '-', Д: dash[0].Д }], jsPath);
-  assert.equal(
-    new Database(py, { readonly: true }).prepare("SELECT COUNT(*) FROM contacts WHERE name='-'").pluck().get(),
-    pyBefore + 1,
-  );
-  assert.equal(
-    new Database(jsPath, { readonly: true }).prepare("SELECT COUNT(*) FROM contacts WHERE name='-'").pluck().get(),
-    0,
-  );
+  assert.equal(ref.dash, 1);
+  const dashRun = await run('update_deals', cc, dash);
+  assert.equal(dump(db).contacts.filter(c => c.name === '-').length, 0);
   assert.ok(dashRun.warnings.some(w => /имя пустое/.test(w)));
+  await close();
+});
+
+test('по нику находит две созданные сделки, сохраняет телефон и откатывает ошибку имени', async () => {
+  const { db: crm, run, close } = await baseDb('telegram', { empty: true });
+  const { conf, rows } = newScenario();
+  const ref = golden.telegram;
+  const create = apply => run('new_deals', { ...conf, tags: ['таблица'] }, rows.slice(0, 3), { apply });
+  const before = dump(crm);
+  compareSummary(await create(false), ref.preview);
+  assert.deepEqual(dump(crm), before);
+  compareSummary(await create(true), ref.create);
+  compareSummary(await create(true), ref.duplicate);
+  const update = {
+    find: { 'contact_field:tg': 'ТГ', pipelines: [conf.pipeline] },
+    check_name: 'Имя',
+    stage: 'нашла тг',
+    create_stage_after: 'найти тг',
+    add_tags: ['up'],
+    contact: { fill: { phone: 'Телефон', email: 'Почта', 'field:день рождения': 'ДР' } },
+  };
+  const anna = {
+    Имя: 'Анна Петрова',
+    ТГ: '@ANNA_P',
+    Почта: ' Anna@Example.TEST ',
+    Телефон: '+7 916 000-00-00',
+    ДР: '05.03.1990',
+  };
+  const data = [anna, { Имя: 'Кто-то другой', ТГ: '@nobody' }];
+  const result = await run('update_deals', update, data);
+  const db = dump(crm);
+  compareSummary(result, ref.update, db, data);
+  const pid = db.pipelines.find(p => p.name === conf.pipeline).id;
+  assert.deepEqual(
+    db.stages
+      .filter(s => s.pipeline_id === pid)
+      .sort((a, b) => a.sort_order - b.sort_order)
+      .map(s => s.name),
+    ['База', 'найти тг', 'нашла тг', 'Пишем', 'Успешно реализовано', 'Закрыто и не реализовано'],
+  );
+  const contact = db.contacts.find(c => c.name === anna.Имя);
+  assert.equal(contact.phone, '+7 (916) 123-45-67');
+  assert.equal(contact.email, 'anna@example.test');
+  const birthday = db.custom_fields.find(f => f.name === 'день рождения');
+  assert.equal(
+    db.custom_field_values.find(v => v.field_id === birthday.id && v.entity_id === contact.id).value,
+    '1990-03-05',
+  );
+  assert.deepEqual(
+    db.deals.filter(d => d.contact_id === contact.id).map(d => d.tags),
+    ['таблица, up', 'таблица, up'],
+  );
+  assert.deepEqual(
+    db.deal_stage_history.filter(h => h.to_stage_name === update.stage).map(h => h.user_id),
+    [contact.owner_id, contact.owner_id],
+  );
+  assert.equal(db.deal_field_history.filter(h => h.field === 'tags').length, 2);
+  assert.deepEqual(
+    db.notes.map(n => n.body),
+    ['Заметка: просила перезвонить'],
+  );
+  const again = await run('update_deals', update, data);
+  compareSummary(again, ref.repeat, db, data);
+  const bad = await run('update_deals', { ...update, add_tags: ['лишний'] }, [anna, { ...anna, Имя: 'Совсем Чужой' }]);
+  assert.equal(bad.committed, false);
+  assert.match(bad.problems[0].text, /не похожа/);
+  assert.deepEqual(dump(crm), db);
+  await close();
 });

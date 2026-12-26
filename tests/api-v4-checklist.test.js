@@ -1,23 +1,24 @@
 // Пункты чек-листа задачи в API v4 на чтение: GET /api/v4/tasks?with=checklist.
 // Красная зона: пункты отдаются по тем же правилам, что GET /api/tasks/:id/checklist — задача видна (тот же отбор, что
 // у /api/v4/tasks), без see.notes пунктов нет, без see.contact_details телефоны и почты в тексте пункта — «скрыто».
-// Общий ключ API читает как «Интеграция» (вся видимость), поэтому правила ролей проверяются на том же
-// куске ответа (taskChecklists) с читателем-сотрудником: личный ключ подставляет сотрудника-владельца сюда же
+// Общий ключ API читает как «Интеграция» (вся видимость), поэтому правила ролей проверяются личным ключом сотрудника
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { startServer } from './access-helpers.mjs';
+import { personalKey } from './crm-kit.mjs';
+import { planOf, sqlTrace } from './sql-trace.mjs';
 
-const t = await startServer('api-v4-checklist');
+const trace = sqlTrace();
+const t = await startServer('api-v4-checklist', trace.env);
 const { db, call, login, owner, newRole, newUser, newDeal } = t;
-const { taskChecklists, toUnix } = await import('../server/api-v4.js');
-const { taskQuery } = await import('../server/task-query.js');
-const { CHECKLISTS_OF_TASKS_SQL } = await import('../server/task-checklist.js');
+// время базы («2026-12-03 10:00:00», UTC) → секунды
+const toUnix = text => Math.floor(Date.parse(text.endsWith('Z') ? text : text.replace(' ', 'T') + 'Z') / 1000);
 
 const admin = (await call(owner, 'GET', '/me')).body;
 const keyed = await call(owner, 'POST', '/integrations/keys', { name: 'Чек-листы', scopes: ['crm:read'] });
 assert.equal(keyed.status, 201, JSON.stringify(keyed.body));
-const v4 = async path => {
-  const response = await fetch(t.base + path, { headers: { Authorization: `Bearer ${keyed.body.token}` } });
+const v4 = async (path, headers = { Authorization: `Bearer ${keyed.body.token}` }) => {
+  const response = await fetch(t.base + path, { headers });
   const text = await response.text();
   return { status: response.status, text, body: text ? JSON.parse(text) : null };
 };
@@ -129,15 +130,15 @@ test('невидимая задача не отдаётся вовсе: корз
   assert.equal(hidden.status, 204, hidden.text);
 });
 
-// правила ролей на куске ответа with=checklist: строки страницы отбирает taskQuery тем же читателем, пункты —
-// taskChecklists. Читатель — сотрудник с ролью, как будет у личного ключа
-const CHECK_RIGHTS = ['deals.create', 'deals.edit', 'tasks.create', 'tasks.edit', 'section.base'];
+// правила ролей: личный ключ сотрудника отдаёт в with=checklist то же, что видит его владелец
+const CHECK_RIGHTS = ['deals.create', 'deals.edit', 'tasks.create', 'tasks.edit', 'section.base', 'api.personal'];
 const PHONE = '+7 999 000-77-33',
   MAIL = 'kanareyka@example.test';
-const viewerOf = (user, query = {}) => ({ query: { state: 'all', ...query }, user: { id: user.id } });
-const pageOf = (viewer, ids) => {
-  const query = taskQuery({ ...viewer, query: { ...viewer.query, ids: ids.join(',') } });
-  return db.prepare(`${query.select} ORDER BY t.id`).all(query.params);
+// строки страницы с этими номерами: [{ id, пункты }]
+const listsOf = async (user, ids) => {
+  const r = await v4(`/v4/tasks?filter[id]=${ids.join(',')}&with=checklist`, personalKey(db, user.id));
+  assert.equal(r.status, 200, r.text);
+  return new Map(r.body._embedded.tasks.map(row => [row.id, row._embedded.checklist]));
 };
 const rawTask = (title, ownerId, dealId, texts) => {
   const id = Number(
@@ -154,22 +155,11 @@ test('без see.notes: задача видна, пунктов нет; адми
   const role = await newRole({ name: 'API без примечаний', deal_scope: 'all', rights: CHECK_RIGHTS });
   const user = await newUser(role.id);
   const task = rawTask('Своя задача', user.id, newDeal('Сделка без примечаний', stage, user.id), ['Цены', 'Фото']);
-  const viewer = viewerOf(user);
-  const rows = pageOf(viewer, [task]);
-  assert.deepEqual(
-    rows.map(r => r.id),
-    [task],
-    'задача видна',
-  );
-  const lists = taskChecklists(viewer, rows);
-  assert.deepEqual([...lists.entries()], [[task, []]]);
-  assert.ok(!JSON.stringify([...lists.values()]).includes('Цены'));
+  // задача видна, пунктов в ней нет
+  assert.deepEqual([...(await listsOf(user, [task]))], [[task, []]]);
   // контроль: администратор видит оба пункта
-  const adminViewer = viewerOf(admin);
   assert.deepEqual(
-    taskChecklists(adminViewer, pageOf(adminViewer, [task]))
-      .get(task)
-      .map(i => i.text),
+    (await listsOf(admin, [task])).get(task).map(i => i.text),
     ['Цены', 'Фото'],
   );
 });
@@ -183,8 +173,7 @@ test('без see.contact_details: телефон и почта в пункте �
   const user = await newUser(role.id);
   const texts = ['Позвонить ' + PHONE, 'Написать на ' + MAIL, 'Встреча 2026-12-03 10:00'];
   const task = rawTask('Обзвон', user.id, newDeal('Сделка без контактов', stage, user.id), texts);
-  const viewer = viewerOf(user);
-  const items = taskChecklists(viewer, pageOf(viewer, [task])).get(task);
+  const items = (await listsOf(user, [task])).get(task);
   assert.deepEqual(
     items.map(i => i.text),
     ['Позвонить скрыто', 'Написать на скрыто', 'Встреча 2026-12-03 10:00'],
@@ -205,13 +194,7 @@ test('задача, невидимая сотруднику, в страницу
   const mate = await newUser(role.id);
   const theirs = rawTask('Задача коллеги', mate.id, newDeal('Сделка коллеги', stage, mate.id), ['Чужой пункт']);
   const mine = rawTask('Моя задача', user.id, newDeal('Моя сделка', stage, user.id), ['Свой пункт']);
-  const viewer = viewerOf(user);
-  const rows = pageOf(viewer, [theirs, mine]);
-  assert.deepEqual(
-    rows.map(r => r.id),
-    [mine],
-  );
-  const lists = taskChecklists(viewer, rows);
+  const lists = await listsOf(user, [theirs, mine]);
   assert.deepEqual([...lists.keys()], [mine]);
   assert.ok(!JSON.stringify([...lists.values()]).includes('Чужой пункт'));
   // контроль: окно задачи коллеги этому сотруднику — 404
@@ -219,14 +202,14 @@ test('задача, невидимая сотруднику, в страницу
   assert.equal(window.status, 404);
 });
 
-test('пункты страницы — один запрос по индексу номера задачи', () => {
-  const plan = db
-    .prepare(`EXPLAIN QUERY PLAN ${CHECKLISTS_OF_TASKS_SQL}`)
-    .all({ ids: JSON.stringify([withList.id, plain.id]) })
-    .map(r => r.detail);
+test('пункты страницы — один запрос по индексу номера задачи', async () => {
+  const queries = await trace.during(() => v4(`/v4/tasks?filter[id]=${withList.id},${plain.id}&with=checklist`));
+  const lists = queries.filter(sql => /\btask_checklist_items\b/.test(sql));
+  assert.equal(lists.length, 1, lists.join('\n'));
+  const plan = planOf(db, lists[0]);
   assert.ok(
-    plan.some(d => /SEARCH ci USING (COVERING )?INDEX idx_task_checklist_task/.test(d)) &&
-      plan.every(d => !/^SCAN ci\b/.test(d)),
+    plan.some(d => /SEARCH task_checklist_items USING (COVERING )?INDEX idx_task_checklist_task/.test(d)) &&
+      plan.every(d => !/^SCAN task_checklist_items\b/.test(d)),
     plan.join('; '),
   );
 });

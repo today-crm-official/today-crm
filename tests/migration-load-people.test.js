@@ -1,63 +1,15 @@
-// Переезд из ОМА: перенос сотрудников, своих полей, компаний и контактов (server/migration/load-people.js).
-// Дубли склеиваются (тот же KeyIndex, что у плана), уже перенесённое берётся по карте migration_map, а не заводится снова.
+// Переезд из ОМА: сотрудники, свои поля, компании и контакты. Дубли склеиваются по тому же правилу, что у плана, уже
+// перенесённое берётся по карте migration_map, а не заводится снова.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { createDb } from '../server/db.js';
-import { registerImportFunctions } from '../server/import/db-functions.js';
-import { createMigrationTables } from '../server/migration/jobs.js';
-import { loadKeyIndex } from '../server/migration/match.js';
-import { loadPeople } from '../server/migration/load-people.js';
-import { createAmoClient } from '../server/migration/amo-client.js';
-import { exportPipeline } from '../server/migration/amo-export.js';
-import { FAKE_BASE, FAKE_TOKEN, fakeAmoFetch, fakeLookup } from './fixtures/amo/fake-amo.mjs';
 import { startServer } from './access-helpers.mjs';
+import { hashPassword, verifyPassword } from './crm-kit.mjs';
+import { freshDb, load as loadPipeline, mapped, openExporter, patchExport } from './migration-kit.mjs';
 
-const FIX = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'amo');
-const tmp = prefix => fs.mkdtempSync(path.join(os.tmpdir(), `today-crm-${prefix}-`));
-
-// выгрузка воронки поддельного аккаунта ОМА во временную папку
-async function exported(pipelineId) {
-  const client = createAmoClient({
-    baseUrl: FAKE_BASE,
-    token: FAKE_TOKEN,
-    fetchImpl: fakeAmoFetch(FIX),
-    lookup: fakeLookup,
-    sleep: async () => {},
-  });
-  const dir = path.join(tmp('amo-export'), 'job');
-  await exportPipeline(client, pipelineId, dir, { files: 'none' });
-  return dir;
-}
-const readJson = (dir, name) => JSON.parse(fs.readFileSync(path.join(dir, `${name}.json`), 'utf8'));
-const writeJson = (dir, name, data) => fs.writeFileSync(path.join(dir, `${name}.json`), JSON.stringify(data));
-// правка выгрузки в тесте: edit(items) меняет записи файла на месте
-function patchExport(dir, name, edit) {
-  const data = readJson(dir, name);
-  edit(data);
-  writeJson(dir, name, data);
-}
-
-function freshDb(db = createDb(path.join(tmp('load-people'), 'crm.db'))) {
-  const ownerId = Number(
-    db
-      .prepare("INSERT INTO users (name,email,password_hash,role_id) VALUES ('Владелец','owner@example.test','x:y',1)")
-      .run().lastInsertRowid,
-  );
-  registerImportFunctions(db, { actor: ownerId, quiet: true });
-  createMigrationTables(db);
-  return { db, ownerId };
-}
-
-// перенос как у потока записи: одна транзакция, индекс ключей по базе на начало воронки
-function load(db, { jobId = 1, ownerId, exportDir, settings = {} }) {
-  const index = loadKeyIndex(db);
-  return db.transaction(() => loadPeople(db, { jobId, ownerId, exportDir, settings, index, uploadDir: null }))();
-}
-
+const { exportedPipeline: exported } = await openExporter();
+// Воронка переносится целиком: люди и компании — первый шаг её транзакции.
+const load = (db, { jobId: job = 1, exportDir, ...rest }) =>
+  loadPipeline(db, { job, exportDir, pipeline: { id: Number(exportDir.at(-1)) }, ...rest });
 const live = (db, table) => db.prepare(`SELECT COUNT(*) FROM ${table} WHERE deleted_at IS NULL`).pluck().get();
 const merges = db =>
   db
@@ -99,9 +51,9 @@ test('два контакта-дубля ОМА → один контакт, о�
       { src_id: '12', crm_id: ivan[0].id, merged: 1, reason: 'phone' },
     ],
   );
-  assert.equal(result.contacts.get('12'), ivan[0].id);
+  assert.equal(mapped(db, 'contact', 12), ivan[0].id);
   assert.equal(live(db, 'companies'), 1);
-  assert.equal(result.companies.size, 1);
+  assert.equal(result.counts.companies, 1);
 
   // свои поля: по имени, без встроенных PHONE/EMAIL; поля сделок заводятся тут же
   const fields = db.prepare('SELECT entity_type,name,field_type FROM custom_fields ORDER BY entity_type,name').all();
@@ -110,7 +62,7 @@ test('два контакта-дубля ОМА → один контакт, о�
     { entity_type: 'deal', name: 'Бюджет', field_type: 'number' },
     { entity_type: 'deal', name: 'Источник', field_type: 'text' },
   ]);
-  assert.equal(result.fields.get('502').type, 'number');
+  assert.equal(mapped(db, 'field', 502), db.prepare("SELECT id FROM custom_fields WHERE name='Бюджет'").pluck().get());
 });
 
 test('в CRM уже есть контакт с телефоном из ОМА: новый не создан, пустая должность заполнена, имя не тронуто', async () => {
@@ -142,11 +94,11 @@ test('в CRM уже есть контакт с телефоном из ОМА: �
 test('контакт без телефона и почты в двух воронках: второе задание берёт его по карте', async () => {
   const { db, ownerId } = freshDb();
   load(db, { jobId: 1, ownerId, exportDir: await exported(1) });
-  const second = load(db, { jobId: 2, ownerId, exportDir: await exported(2) });
+  load(db, { jobId: 2, ownerId, exportDir: await exported(2) });
 
   assert.equal(db.prepare("SELECT COUNT(*) FROM contacts WHERE name='Без контактов'").pluck().get(), 1);
   const id = db.prepare("SELECT id FROM contacts WHERE name='Без контактов'").pluck().get();
-  assert.equal(second.contacts.get('13'), id);
+  assert.equal(mapped(db, 'contact', 13), id);
   // взят по карте: не склейка, записи склейки у второго задания нет; компания 21 тоже не задвоена
   assert.equal(db.prepare('SELECT COUNT(*) FROM migration_merges WHERE job_id=2').pluck().get(), 0);
   assert.equal(live(db, 'companies'), 1);
@@ -167,15 +119,13 @@ test('запуск дважды на одной выгрузке: число к�
 test('перенесённый контакт в корзине: следующий перенос заводит новый и переписывает карту', async () => {
   const { db, ownerId } = freshDb();
   const exportDir = await exported(2);
-  const first = load(db, { jobId: 1, ownerId, exportDir });
-  const old = first.contacts.get('15');
+  load(db, { jobId: 1, ownerId, exportDir });
+  const old = mapped(db, 'contact', 15);
   db.prepare("UPDATE contacts SET deleted_at=datetime('now') WHERE id=?").run(old);
-  const second = load(db, { jobId: 2, ownerId, exportDir });
-  assert.notEqual(second.contacts.get('15'), old);
-  assert.equal(
-    db.prepare("SELECT crm_id FROM migration_map WHERE kind='contact' AND src_id='15'").pluck().get(),
-    second.contacts.get('15'),
-  );
+  load(db, { jobId: 2, ownerId, exportDir });
+  const fresh = mapped(db, 'contact', 15);
+  assert.notEqual(fresh, old);
+  assert.equal(db.prepare('SELECT deleted_at FROM contacts WHERE id=?').pluck().get(fresh), null);
 });
 
 test('склейка компании: пустое заполняется, разное своё поле остаётся у карточки, значение ОМА — в истории склейки', async () => {
@@ -230,7 +180,10 @@ test('склейка компании: пустое заполняется, ра
   assert.deepEqual(merge.added.fields, [{ fieldId, name: 'отрасль', value: 'Ритейл', srcId: '21' }]);
   // контакт Мария (14) из компании 21 привязан к найденной компании
   assert.equal(
-    db.prepare('SELECT company_id FROM contacts WHERE id=?').pluck().get(result.contacts.get('14')),
+    db
+      .prepare('SELECT company_id FROM contacts WHERE id=?')
+      .pluck()
+      .get(mapped(db, 'contact', 14)),
     company,
   );
 });
@@ -244,7 +197,7 @@ test('телефон совпал с одной карточкой, почта �
     db.prepare("INSERT INTO contacts (name,email) VALUES ('Олег С.','oleg@example.test')").run().lastInsertRowid,
   );
   const result = load(db, { ownerId, exportDir: await exported(2) });
-  assert.equal(result.contacts.get('15'), byPhone);
+  assert.equal(mapped(db, 'contact', 15), byPhone);
   assert.equal(db.prepare('SELECT email FROM contacts WHERE id=?').pluck().get(byPhone), '');
   assert.equal(db.prepare('SELECT email FROM contacts WHERE id=?').pluck().get(byEmail), 'oleg@example.test');
   // чужая почта не потеряна молча: она в истории склейки карточки, принявшей контакт
@@ -256,9 +209,8 @@ test('телефон совпал с одной карточкой, почта �
 
 test('сотрудники: «create» — роль «Менеджер» свежей CRM, запись в журнале, вход с любым паролем — 401; «user» и «me»', async () => {
   const { db, call } = await startServer('load-people');
-  createMigrationTables(db); // функции триггеров у базы сервера уже свои (server/core.js)
   const ownerId = db.prepare("SELECT id FROM users WHERE email='admin@example.test'").pluck().get();
-  // свежая CRM: ролей «Сотрудник» нет, есть встроенные заготовки (server/access/migrate.js)
+  // свежая CRM: ролей «Сотрудник» нет, есть встроенные заготовки (schema/roles.rs)
   assert.equal(db.prepare("SELECT COUNT(*) FROM roles WHERE name='Сотрудник'").pluck().get(), 0);
   const manager = db.prepare("SELECT id,name FROM roles WHERE builtin='manager'").get();
   const boris = Number(
@@ -270,17 +222,16 @@ test('сотрудники: «create» — роль «Менеджер» све�
     users: { 1: { mode: 'create' }, 2: { mode: 'user', userId: boris }, 3: { mode: 'me' } },
   };
   const exportDir = await exported(1);
-  const result = load(db, { ownerId, exportDir, settings });
+  load(db, { ownerId, exportDir, settings });
 
   const anna = db.prepare("SELECT * FROM users WHERE email='anna@example.test'").get();
   assert.equal(anna.name, 'Анна Смирнова');
   assert.equal(anna.role_id, manager.id);
   assert.match(anna.password_hash, /^[0-9a-f]{32}:[0-9a-f]{128}$/);
-  assert.deepEqual([...result.users.entries()].sort(), [
-    ['1', anna.id],
-    ['2', boris],
-    ['3', ownerId],
-  ]);
+  assert.deepEqual(
+    [1, 2, 3].map(src => mapped(db, 'user', src)),
+    [anna.id, boris, ownerId],
+  );
   const journal = db.prepare("SELECT * FROM access_activity WHERE target_type='user' AND target_id=?").all(anna.id);
   assert.equal(journal.length, 1);
   assert.equal(journal[0].user_id, ownerId);
@@ -288,19 +239,14 @@ test('сотрудники: «create» — роль «Менеджер» све�
   // ответственный контакта — сопоставленный сотрудник (контакты ОМА 11–13 на сотруднике 1)
   assert.equal(db.prepare("SELECT owner_id FROM contacts WHERE name='Иван Петров'").pluck().get(), anna.id);
 
-  // хеш в общем модуле паролей (server/password.js), core.js отдаёт те же функции
-  const password = await import('../server/password.js');
-  const core = await import('../server/core.js');
-  assert.equal(core.hashPassword, password.hashPassword);
-  assert.equal(core.verifyPassword, password.verifyPassword);
-  assert.equal(password.verifyPassword('password123', anna.password_hash), false);
-  assert.equal(password.verifyPassword('password123', password.hashPassword('password123')), true);
+  assert.equal(verifyPassword('password123', anna.password_hash), false);
+  assert.equal(verifyPassword('password123', hashPassword('password123')), true);
   for (const password of ['', 'password123', anna.password_hash])
     assert.equal((await call('', 'POST', '/login', { email: 'anna@example.test', password })).status, 401);
 
   // второй перенос: почта уже есть — тот же сотрудник, второй записи в журнале нет
-  const again = load(db, { jobId: 2, ownerId, exportDir, settings });
-  assert.equal(again.users.get('1'), anna.id);
+  load(db, { jobId: 2, ownerId, exportDir, settings });
+  assert.equal(mapped(db, 'user', 1), anna.id);
   assert.equal(db.prepare("SELECT COUNT(*) FROM users WHERE email='anna@example.test'").pluck().get(), 1);
   assert.equal(
     db.prepare("SELECT COUNT(*) FROM access_activity WHERE target_id=? AND target_type='user'").pluck().get(anna.id),
@@ -371,3 +317,34 @@ test('сотрудники: гостю и отключённому учётка 
   assert.equal(deals(gone), 0);
   assert.equal(db.prepare("SELECT COUNT(*) FROM migration_map WHERE kind='user'").pluck().get(), 0);
 });
+
+for (const legacy of [false, true]) {
+  test(`сотрудники: явная роль, почта и состав столбцов пользователей (старые права: ${legacy})`, async t => {
+    const { db, ownerId } = freshDb();
+    t.after(() => db.close());
+    const exportDir = await exported(1);
+    patchExport(exportDir, 'users', users => {
+      users.find(u => u.id === 1).email = 'Anna@Example.test';
+    });
+    if (legacy) {
+      // В переходной базе ещё есть прежние права. Сервер при переносе пишет только role_id.
+      db.exec("ALTER TABLE users ADD COLUMN role TEXT DEFAULT 'member'");
+      db.exec("ALTER TABLE users ADD COLUMN deal_access TEXT DEFAULT 'all'");
+    }
+    const columns = () => db.pragma('table_info(users)').map(c => c.name);
+    const before = columns();
+    const create = roleId => load(db, { ownerId, exportDir, settings: { users: { 1: { mode: 'create', roleId } } } });
+    assert.throws(() => create(999999), /Роли #999999 нет/);
+    const roleId = db.prepare("SELECT id FROM roles WHERE builtin='manager'").pluck().get();
+    if (legacy)
+      db.prepare(
+        "INSERT INTO users (name,email,password_hash,role_id,deal_access) VALUES ('Образец','sample@example.test','h',?,'own')",
+      ).run(roleId);
+    create(roleId);
+    const user = db.prepare("SELECT * FROM users WHERE email='anna@example.test'").get();
+    assert.equal(user.role_id, roleId);
+    if (legacy) assert.equal(user.deal_access, 'all');
+    assert.deepEqual(columns(), before);
+    assert.equal(db.prepare('SELECT COUNT(*) FROM users WHERE role_id IS NULL').pluck().get(), 0);
+  });
+}

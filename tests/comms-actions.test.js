@@ -3,12 +3,12 @@
 // call.requested или message.send; сбой доставки уходит в обычные повторы. Файлы сообщения — вложения сделки, мостику
 // они уходят короткими подписанными ссылками GET /api/public/comms-files/:id. В демо оба действия выключены.
 // Приёмник вебхуков — createServer из node:http, как в tests/webhook-worker.test.js
-import { test, after } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
-import { createServer } from 'node:http';
-import { startApi, uniq } from './api-harness.mjs';
-import { keyPrefix, newKeyToken, sha256 } from '../server/integrations/api-keys.js';
+import { ADMIN_LOGIN, startApi, uniq } from './api-harness.mjs';
+import { bridge, bridgeKey, enter, listen, sleep, waitFor, withServer } from './comms-kit.mjs';
+import { oldToRights, roleForRights } from './crm-kit.mjs';
 
 // приёмник слушает 127.0.0.1; доставка вебхуков в тестах — только с включённым обработчиком очереди
 process.env.TODAY_CRM_WEBHOOK_ALLOWED_HOSTS = '127.0.0.1';
@@ -19,30 +19,18 @@ process.env.TODAY_CRM_WEBHOOK_TICK = '0';
 const api = await startApi('comms-actions');
 const { db, admin, owner, stages, uploadFile } = api;
 const activeStage = stages.find(stage => stage.kind === 'active');
-const { oldToRights, roleForRights } = await import('../server/access/migrate.js');
-const { deliverNow, processWebhookQueue } = await import('../server/integrations/webhook-queue.js');
-const { CALL_REQUEST_TTL_SEC } = await import('../server/comms/actions.js');
+// сколько живёт запрос «Позвонить»
+const CALL_REQUEST_TTL_SEC = 60;
 
 // --- приёмник вебхуков ---
 const received = []; // { path, body, headers, at }
 const answers = new Map(); // путь → код ответа приёмника (по умолчанию 204)
-const receiver = createServer(async (req, res) => {
+const port = await listen(async (req, res) => {
   const parts = [];
   for await (const part of req) parts.push(part);
   received.push({ path: req.url, body: Buffer.concat(parts).toString(), headers: req.headers, at: Date.now() });
   res.writeHead(answers.get(req.url) ?? 204).end();
 });
-const port = await new Promise(ready => receiver.listen(0, '127.0.0.1', () => ready(receiver.address().port)));
-after(async () => {
-  receiver.closeAllConnections();
-  await new Promise(closed => receiver.close(closed));
-});
-
-const sleep = ms => new Promise(wake => setTimeout(wake, ms));
-async function waitFor(check, ms = 3000) {
-  for (const deadline = Date.now() + ms; Date.now() < deadline; await sleep(10)) if (await check()) return true;
-  return false;
-}
 const at = path => received.filter(item => item.path === path);
 
 // --- данные ---
@@ -418,14 +406,15 @@ test('«Написать»: получатель, текст, файлы и от
       )
       .run(dealId, linkId, contactId).lastInsertRowid,
   );
-  received.length = 0;
   const answer = await send({ channel: 'telegram', reply_to_id: incoming, text: 'Отвечаю' });
   assert.equal(answer.status, 201, JSON.stringify(answer.data));
   assert.equal(answer.data.peer, '@client_tg');
   assert.equal(answer.data.reply_to_id, incoming);
   assert.equal(answer.data.contact_id, contactId);
-  assert.ok(await waitFor(() => at(hook.path).length > 0));
-  const data = JSON.parse(at(hook.path)[0].body).data;
+  // сообщения выше ещё могут быть в пути, поэтому ищем доставку по номеру
+  const delivered = () => at(hook.path).map(item => JSON.parse(item.body).data);
+  assert.ok(await waitFor(() => delivered().some(item => item.id === answer.data.id)));
+  const data = delivered().find(item => item.id === answer.data.id);
   assert.equal(data.to, '@client_tg');
   assert.equal(data.reply_to, 'tg-77');
   // собеседник Telegram, известный по channel_peers контакта сделки, — по контакту
@@ -536,19 +525,27 @@ test('сбой доставки уходит в обычные повторы', 
   assert.equal(commsOf(dealId).find(item => item.id === data.id).status, 'pending');
 });
 
+// Очередь вебхуков без такта просыпается только от своего события и забирает все готовые доставки по порядку номеров.
+// Звонок из другой сделки будит её: когда он пришёл приёмнику, прежние доставки уже разобраны
+async function nudge(hook) {
+  const { data } = await post(admin, `/deals/${contactWithDeal().dealId}/call`, {});
+  const mine = () => at(hook.path).some(item => JSON.parse(item.body).data.request_id === data.request_id);
+  assert.ok(await waitFor(mine), 'очередь не проснулась');
+}
+const requestsAt = (hook, id) => at(hook.path).filter(item => JSON.parse(item.body).data.request_id === id);
+
 // финальная проверка, I3: «Позвонить» живёт CALL_REQUEST_TTL_SEC. Мостик лежал дольше — запрос не доставляется
 // (иначе телефон клиента зазвонит, когда менеджер уже ушёл), повтор по расписанию не назначается дальше срока,
 // «Повторить» в настройках вебхуков устаревший запрос не возвращает в очередь
 test('«Позвонить»: просроченный запрос не доставляется, повтор не идёт дальше срока, «Повторить» — 409', async () => {
   const { hook } = await onlyLink();
-  const event = (requested, payload = {}) =>
+  const event = (requested, request_id) =>
     Number(
       db.prepare("INSERT INTO webhook_events (event_type,payload_json) VALUES ('call.requested',?)").run(
         JSON.stringify({
-          request_id: uniq('stale'),
+          request_id,
           requested_at: new Date(requested).toISOString(),
           expires_at: new Date(requested + CALL_REQUEST_TTL_SEC * 1000).toISOString(),
-          ...payload,
         }),
       ).lastInsertRowid,
     );
@@ -556,11 +553,9 @@ test('«Позвонить»: просроченный запрос не дос�
     db.prepare('SELECT * FROM webhook_deliveries WHERE endpoint_id=? AND event_id=?').get(hook.id, eventId);
 
   // срок вышел, пока доставка ждала очереди: приёмнику ничего не уходит, доставка — «не доставлено»
-  const stale = event(Date.now() - (CALL_REQUEST_TTL_SEC + 5) * 1000);
-  await deliverNow(db, stale);
-  await processWebhookQueue(db);
-  await sleep(50);
-  assert.equal(at(hook.path).length, 0, 'устаревший запрос не доставлен');
+  const stale = event(Date.now() - (CALL_REQUEST_TTL_SEC + 5) * 1000, 'stale');
+  await nudge(hook);
+  assert.equal(requestsAt(hook, 'stale').length, 0, 'устаревший запрос не доставлен');
   assert.equal(deliveryOf(stale).status, 'failed');
   assert.match(deliveryOf(stale).last_error, /срок/i);
 
@@ -576,10 +571,10 @@ test('«Позвонить»: просроченный запрос не дос�
   // доставка сразу «не доставлено», повтора нет
   answers.set(hook.path, 500);
   try {
-    const late = event(Date.now() - (CALL_REQUEST_TTL_SEC - 10) * 1000);
+    const late = event(Date.now() - (CALL_REQUEST_TTL_SEC - 10) * 1000, 'late');
     db.prepare('UPDATE webhook_deliveries SET attempts=1 WHERE event_id=?').run(late);
-    await deliverNow(db, late);
-    assert.equal(at(hook.path).length, 1);
+    await nudge(hook);
+    assert.equal(requestsAt(hook, 'late').length, 1);
     assert.equal(deliveryOf(late).status, 'failed');
     assert.match(deliveryOf(late).last_error, /HTTP 500/);
   } finally {
@@ -587,22 +582,16 @@ test('«Позвонить»: просроченный запрос не дос�
   }
 });
 
-test('deliverNow не доставляет дважды, даже вместе с тактом очереди', async () => {
+test('несколько событий разом: каждая доставка уходит один раз', async () => {
   const { hook } = await onlyLink();
   const eventId = Number(
     db
       .prepare("INSERT INTO webhook_events (event_type,payload_json) VALUES ('call.requested',?)")
       .run(JSON.stringify({ request_id: 'twice' })).lastInsertRowid,
   );
-  await Promise.all([
-    deliverNow(db, eventId),
-    deliverNow(db, eventId),
-    processWebhookQueue(db),
-    deliverNow(db, eventId),
-  ]);
+  await Promise.all([nudge(hook), nudge(hook), nudge(hook)]);
   await sleep(100);
-  const mine = at(hook.path).filter(item => JSON.parse(item.body).data.request_id === 'twice');
-  assert.equal(mine.length, 1);
+  assert.equal(requestsAt(hook, 'twice').length, 1);
   assert.equal(
     db
       .prepare('SELECT status FROM webhook_deliveries WHERE endpoint_id=? AND event_id=?')
@@ -680,21 +669,17 @@ test('файлы к сообщению — только с правом виде
 test('в демо (VITE_PUBLIC_DEMO=1) оба маршрута отвечают «В демо звонки и отправка выключены»', async () => {
   await onlyLink({ kind: 'messaging', channels: ['whatsapp'] });
   const { phone, dealId } = contactWithDeal();
-  const previous = process.env.VITE_PUBLIC_DEMO;
-  process.env.VITE_PUBLIC_DEMO = '1';
-  try {
+  await withServer({ VITE_PUBLIC_DEMO: '1' }, async base => {
+    const visitor = await enter(base, ADMIN_LOGIN);
     for (const [path, body] of [
       [`/deals/${dealId}/call`, {}],
       [`/deals/${dealId}/messages`, { channel: 'whatsapp', to: phone, text: 'x' }],
     ]) {
-      const reply = await post(admin, path, body);
+      const reply = await post(visitor, path, body);
       assert.equal(reply.status, 403);
       assert.equal(reply.data.error, 'В демо звонки и отправка выключены');
     }
-  } finally {
-    if (previous === undefined) delete process.env.VITE_PUBLIC_DEMO;
-    else process.env.VITE_PUBLIC_DEMO = previous;
-  }
+  });
   assert.equal(commsOf(dealId).length, 0);
 });
 
@@ -907,26 +892,17 @@ test('«Повторить» не меняет подключение: своё 
 });
 
 // ключ мостика подключения: мостик присылает сообщения по /api/v1/messages
-function bridgeKey(linkId) {
-  const token = newKeyToken();
-  const keyId = Number(
-    db
-      .prepare('INSERT INTO api_keys (name,token_hash,prefix,scopes_json) VALUES (?,?,?,?)')
-      .run(uniq('Ключ мостика'), sha256(token), keyPrefix(token), '["comms:write"]').lastInsertRowid,
-  );
+function linkKey(linkId) {
+  const key = bridgeKey(db, uniq('Ключ мостика'));
   db.prepare('UPDATE integration_links SET api_key_id=?,pipeline_id=? WHERE id=?').run(
-    keyId,
+    key.id,
     activeStage.pipeline_id,
     linkId,
   );
-  return token;
+  return key.token;
 }
 const bridgeMessage = (token, body) =>
-  fetch(`${api.base}/v1/messages`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-    body: JSON.stringify({ direction: 'incoming', channel: 'telegram', ...body }),
-  }).then(async reply => ({ status: reply.status, data: await reply.json() }));
+  bridge(api.base, token, 'messages', { direction: 'incoming', channel: 'telegram', ...body });
 
 // ключ разговора строки ленты так, как его видит сотрудник (поле thread от present.js)
 async function threadOf(client, dealId, messageId) {
@@ -942,7 +918,7 @@ const peerContact = (linkId, channel, peer) =>
 
 test('привязка переписки к контакту руками: channel_peers, строки разговора, следующее сообщение — к контакту', async () => {
   const { id: linkId } = await onlyLink({ kind: 'messaging', channels: [{ code: 'telegram', title: 'Telegram' }] });
-  const token = bridgeKey(linkId);
+  const token = linkKey(linkId);
   const { contactId, dealId } = contactWithDeal();
   const handle = `@${uniq('oleg').replace(/\s/g, '_')}`;
   // незнакомый ник: сообщение пришло в сделку по deal_id от мостика, контакта нет
@@ -990,7 +966,7 @@ test('привязка переписки к контакту руками: chan
 
 test('два скрытых собеседника: два разных ключа разговора, привязывается ровно выбранный', async () => {
   const { id: linkId } = await onlyLink({ kind: 'messaging', channels: ['telegram'] });
-  const token = bridgeKey(linkId);
+  const token = linkKey(linkId);
   const { contactId, dealId } = contactWithDeal();
   const anna = `@${uniq('anna').replace(/\s/g, '_')}`;
   const boris = `@${uniq('boris').replace(/\s/g, '_')}`;
@@ -1025,7 +1001,7 @@ test('два скрытых собеседника: два разных ключ
 
 test('номер собеседника в разных написаниях — один разговор: входящее «+7 916 …» и исходящее «+7916…»', async () => {
   const { id: linkId } = await onlyLink({ kind: 'messaging', channels: ['whatsapp'] });
-  const token = bridgeKey(linkId);
+  const token = linkKey(linkId);
   const { phone, contactId, dealId } = contactWithDeal();
   const incoming = await bridgeMessage(token, {
     channel: 'whatsapp',
@@ -1055,7 +1031,7 @@ test('номер собеседника в разных написаниях —
 
 test('привязка руками важнее запомненной: собеседник был за контактом А, привязали к Б — следующее сообщение у Б', async () => {
   const { id: linkId } = await onlyLink({ kind: 'messaging', channels: ['telegram'] });
-  const token = bridgeKey(linkId);
+  const token = linkKey(linkId);
   const { contactId: contactA, dealId } = contactWithDeal();
   const contactB = Number(
     db.prepare('INSERT INTO contacts (name,phone) VALUES (?,?)').run(uniq('Контакт Б'), newPhone()).lastInsertRowid,
@@ -1087,7 +1063,7 @@ test('привязка руками важнее запомненной: соб�
 
 test('привязка к контакту: только контакт этой сделки, только переписка сделки из подключения, только из браузера', async () => {
   const { id: linkId } = await onlyLink({ kind: 'messaging', channels: ['telegram'] });
-  const token = bridgeKey(linkId);
+  const token = linkKey(linkId);
   const { dealId } = contactWithDeal();
   const other = contactWithDeal();
   const handle = `@${uniq('anna').replace(/\s/g, '_')}`;

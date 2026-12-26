@@ -28,7 +28,7 @@ class Api {
     this.request = request;
   }
   // 429 — переждать, сколько сказал сервер: сотрудник у всех тестов сервера один, а звонков и сообщений ему можно
-  // 30 в минуту (server/comms/actions.js), и подряд идущие тесты переписки упирались в предел
+  // 30 в минуту (rust/crates/crm-core/src/records/comms.rs), и подряд идущие тесты переписки упирались в предел
   async call(method, url, data) {
     let response = await this.request.fetch(url, { method, data });
     while (response.status() === 429) {

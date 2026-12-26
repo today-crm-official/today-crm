@@ -1,7 +1,7 @@
 // Лента сделки: правки важности подряд — одной строкой, смена этапа — метками, месяцы.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { groupImportance, monthLabel, stageChange } from '../src/deal-feed.js';
+import { groupImportance, monthLabel, stageChange } from '../src/deal-feed.ts';
 
 const row = (id, event, at = '2026-11-23 10:00:00') => ({ id, type: 'activity', event, sort_at: at, created_at: at });
 
@@ -48,7 +48,7 @@ test('заголовок месяца: без года в текущем год�
 });
 
 test('открытые задачи: подпись срока, цвет и порядок', async () => {
-  const { taskWhen, taskState, openTasksOrder } = await import('../src/deal-feed.js');
+  const { taskWhen, taskState, openTasksOrder } = await import('../src/deal-feed.ts');
   const now = new Date(2026, 10, 23, 20, 0); // 23 ноября, 20:00 по местному времени
   const at = (d, h, m) => new Date(2026, 10, d, h, m).toISOString();
   const today = { id: 1, due_at: at(23, 21, 0), duration_minutes: 30 };
@@ -77,7 +77,7 @@ test('открытые задачи: подпись срока, цвет и по
 });
 
 test('напоминание о просроченных: падежи', async () => {
-  const { plural } = await import('../src/reminder-schedule.js');
+  const { plural } = await import('../src/reminder-schedule.ts');
   const say = n => `${n} ${plural(n, 'просроченная задача', 'просроченные задачи', 'просроченных задач')}`;
   assert.equal(say(1), '1 просроченная задача');
   assert.equal(say(2), '2 просроченные задачи');
@@ -89,7 +89,7 @@ test('напоминание о просроченных: падежи', async (
 });
 
 test('короткий срок строки быстрого окна: вчера, сегодня, завтра, дд.мм, другой год — с годом', async () => {
-  const { taskDay } = await import('../src/deal-feed.js');
+  const { taskDay } = await import('../src/deal-feed.ts');
   const now = new Date(2026, 10, 30, 12, 0);
   assert.equal(taskDay({ due_at: '2026-11-29T15:00' }, now), 'Вчера');
   assert.equal(taskDay({ due_at: '2026-11-30T09:00' }, now), 'Сегодня');
@@ -100,7 +100,7 @@ test('короткий срок строки быстрого окна: вчер
 });
 
 test('просрочка задачи в днях, со скобками «(123 дня)»', async () => {
-  const { overdueLabel } = await import('../src/deal-feed.js');
+  const { overdueLabel } = await import('../src/deal-feed.ts');
   const now = new Date(2026, 11, 6, 12, 0);
   const at = (d, h = 10) => new Date(2026, 11, d, h, 0).toISOString();
   assert.equal(overdueLabel({ due_at: at(6) }, now), '', 'просрочена сегодня — без счётчика');

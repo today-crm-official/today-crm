@@ -2,8 +2,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { setupImport } from './import-helpers.mjs';
+import { scansOf, sqlTrace } from './sql-trace.mjs';
 
-const t = await setupImport('import-new-deals');
+const trace = sqlTrace();
+const t = await setupImport('import-new-deals', trace.env);
+trace.take();
 const { db, run, count, field, pipeline, adminId, newRole, newUser } = t;
 field('contact', 'tg'); // поле нужно в базе, номер не нужен
 const inn = field('company', 'ИНН');
@@ -11,6 +14,7 @@ const group = field('deal', 'Группа', 'select');
 const apiOnly = field('deal', 'Из API', 'text', 1);
 const sample = pipeline('Продажи', [['База'], ['Написали в холод'], ['Тёплые']]);
 const IMPORT = [
+  'api.mcp',
   'deals.import',
   'contacts.import',
   'deals.edit',
@@ -72,8 +76,8 @@ const SETTINGS = {
 };
 const noProblems = r => assert.deepEqual(r.problems, [], JSON.stringify(r.problems));
 
-test('пример из README: воронка Рестораны, этапы по map, компании по ИНН, контакты по tg', () => {
-  const plan = run('new_deals', SETTINGS, TABLE);
+test('пример из README: воронка Рестораны, этапы по map, компании по ИНН, контакты по tg', async () => {
+  const plan = await run('new_deals', SETTINGS, TABLE);
   noProblems(plan);
   assert.equal(plan.committed, false);
   assert.equal(
@@ -81,7 +85,7 @@ test('пример из README: воронка Рестораны, этапы п
     0,
     'план ничего не пишет',
   );
-  const r = run('new_deals', SETTINGS, TABLE, { apply: true });
+  const r = await run('new_deals', SETTINGS, TABLE, { apply: true });
   noProblems(r);
   assert.deepEqual(r.summary, plan.summary, 'числа плана и применения совпадают');
   assert.equal(r.summary.сделок, 3);
@@ -120,7 +124,7 @@ test('пример из README: воронка Рестораны, этапы п
   const feed = db
     .prepare('SELECT event,via,user_id FROM activity WHERE deal_id=?')
     .all(db.prepare('SELECT id FROM deals ORDER BY id').pluck().get());
-  assert.match(feed[0].event, /загрузка из таблицы через агента \(план 1\)/);
+  assert.ok(feed[0].event.includes(`загрузка из таблицы через агента (план ${r.planId})`), feed[0].event);
   assert.equal(feed[0].via, 'mcp');
   assert.equal(feed[0].user_id, adminId);
   assert.equal(
@@ -131,11 +135,11 @@ test('пример из README: воронка Рестораны, этапы п
   assert.ok(db.prepare('SELECT COUNT(*) FROM deal_stage_history').pluck().get() >= 3, 'история этапов — триггером');
 });
 
-test('повтор того же плана ничего не меняет (все строки «пропущено»)', () => {
+test('повтор того же плана ничего не меняет (все строки «пропущено»)', async () => {
   const before = ['deals', 'contacts', 'companies', 'notes', 'activity', 'entity_activity', 'custom_field_values'].map(
     count,
   );
-  const r = run('new_deals', SETTINGS, TABLE, { apply: true });
+  const r = await run('new_deals', SETTINGS, TABLE, { apply: true });
   noProblems(r);
   assert.equal(r.summary.сделок, 0);
   assert.equal(r.summary['пропущено (уже есть)'], 3);
@@ -147,7 +151,7 @@ test('повтор того же плана ничего не меняет (вс
 });
 
 test('менеджер: нет contacts.import — ошибка плана с номерами строк, база не тронута', async () => {
-  const role = await newRole({ rights: ['deals.import', 'deals.edit'] });
+  const role = await newRole({ rights: ['api.mcp', 'deals.import', 'deals.edit'] });
   const m = await newUser(role.id);
   const settings = {
     pipeline: 'Продажи',
@@ -160,7 +164,7 @@ test('менеджер: нет contacts.import — ошибка плана с н
     { Ресторан: 'Новый Один', Юрлицо: 'Новая Фирма', Директор: 'Пётр' },
     { Ресторан: 'Новый Два', Юрлицо: '', Директор: '' },
   ];
-  const r = run('new_deals', settings, rows, { user: m.id, apply: true });
+  const r = await run('new_deals', settings, rows, { user: m.id, apply: true });
   assert.equal(r.blocked, true);
   assert.equal(r.committed, false);
   assert.equal(r.problems[0].row, 1);
@@ -193,7 +197,7 @@ test('менеджер «только свои»: совпадение теле�
     { Название: 'Сделка своего', Имя: 'Петя', Телефон: '9035550022', Должность: 'Повар' },
   ];
   const before = count('contacts');
-  const r = run('new_deals', settings, rows, { user: m.id, apply: true });
+  const r = await run('new_deals', settings, rows, { user: m.id, apply: true });
   noProblems(r);
   assert.equal(r.summary['контактов новых'], 0);
   assert.equal(r.summary['контактов найдено'], 2);
@@ -213,8 +217,8 @@ test('воронка не видна менеджеру — та же ошибк
   await t.setPipelines(m.id, [sample]);
   const rows = [{ Название: 'X' }];
   const settings = name => ({ pipeline: name, deal_name: '{Название}' });
-  const a = run('new_deals', settings('Секретная'), rows, { user: m.id });
-  const b = run('new_deals', settings('Несуществующая'), rows, { user: m.id });
+  const a = await run('new_deals', settings('Секретная'), rows, { user: m.id });
+  const b = await run('new_deals', settings('Несуществующая'), rows, { user: m.id });
   assert.equal(a.blocked && b.blocked, true);
   assert.equal(a.problems[0].text.replace('Секретная', '#'), b.problems[0].text.replace('Несуществующая', '#'));
   assert.ok(
@@ -232,14 +236,14 @@ test('api_only и скрытое поле — ошибка плана с наз�
   const m = await newUser(role.id);
   const tgField = db.prepare("SELECT id FROM custom_fields WHERE name='tg'").pluck().get();
   assert.ok(tgField);
-  const a = run(
+  const a = await run(
     'new_deals',
     { pipeline: 'Продажи', deal_name: '{Н}', deal_fields: { 'Из API': 'К' } },
     [{ Н: 'a', К: 'v' }],
     { user: m.id },
   );
   assert.match(a.problems[0].text, /Поле «Из API».*только общим ключом интеграции/);
-  const b = run(
+  const b = await run(
     'new_deals',
     { pipeline: 'Продажи', deal_name: '{Н}', contact: { name: 'Н', 'field:tg': 'К' } },
     [{ Н: 'a', К: '@v' }],
@@ -247,7 +251,7 @@ test('api_only и скрытое поле — ошибка плана с наз�
   );
   assert.match(b.problems[0].text, /Своего поля «tg» у контакта нет/, 'скрытое поле отвечает как несуществующее');
   assert.ok(!/Есть:.*tg/.test(b.problems[0].text), 'скрытое поле в перечне не названо');
-  const c = run(
+  const c = await run(
     'new_deals',
     { pipeline: 'Продажи', deal_name: '{Н}', contact: { name: 'Н', phone: 'К' } },
     [{ Н: 'a', К: '9001112233' }],
@@ -257,7 +261,7 @@ test('api_only и скрытое поле — ошибка плана с наз�
   assert.ok(apiOnly);
 });
 
-test('ошибка на 300-й строке — ничего не записано (откат)', () => {
+test('ошибка на 300-й строке — ничего не записано (откат)', async () => {
   const rows = Array.from({ length: 500 }, (_, i) => ({ Название: `Откат ${i}`, Статус: i === 299 ? 'бред' : 'ок' }));
   const settings = {
     pipeline: 'Продажи',
@@ -265,7 +269,7 @@ test('ошибка на 300-й строке — ничего не записан
     stage: { column: 'Статус', map: { бред: 'Этап которого нет', ок: 'База' } },
   };
   const before = ['deals', 'activity', 'deal_stage_history'].map(count);
-  const r = run('new_deals', settings, rows, { apply: true });
+  const r = await run('new_deals', settings, rows, { apply: true });
   assert.equal(r.blocked, true);
   assert.equal(r.problems[0].row, 300);
   assert.match(r.problems[0].text, /нет этапа/);
@@ -274,9 +278,9 @@ test('ошибка на 300-й строке — ничего не записан
   assert.equal(db.inTransaction, false);
 });
 
-test('регистр: «ЗАО Ромашка» и «зао ромашка» — одна компания', () => {
+test('регистр: «ЗАО Ромашка» и «зао ромашка» — одна компания', async () => {
   const settings = { pipeline: 'Продажи', deal_name: '{Н}', company: { name: 'К' } };
-  const r = run(
+  const r = await run(
     'new_deals',
     settings,
     [
@@ -291,29 +295,15 @@ test('регистр: «ЗАО Ромашка» и «зао ромашка» —
   assert.equal(db.prepare("SELECT COUNT(*) FROM companies WHERE ru_lower(name)='зао ромашка'").pluck().get(), 1);
 });
 
-test('нет колонки в таблице — остановка плана с перечнем колонок', () => {
-  const r = run('new_deals', { pipeline: 'Продажи', deal_name: '{Нет такой}' }, [{ А: '1' }]);
+test('нет колонки в таблице — остановка плана с перечнем колонок', async () => {
+  const r = await run('new_deals', { pipeline: 'Продажи', deal_name: '{Нет такой}' }, [{ А: '1' }]);
   assert.equal(r.blocked, true);
   assert.match(r.problems[0].text, /нет колонки «Нет такой».*А/);
 });
 
-test('запросы поиска идут по индексам: телефон, почта, значения поля, сделки воронки, внешний номер', async () => {
-  const { LOOKUP_SQL } = await import('../server/import/lookup.js');
-  const params = { keys: '[]', field: 1, pipelines: '[]' };
-  for (const [name, sql] of Object.entries(LOOKUP_SQL)) {
-    const plan = db
-      .prepare(`EXPLAIN QUERY PLAN ${sql}`)
-      .all(params)
-      .map(r => r.detail)
-      .join(' | ');
-    assert.match(plan, /SEARCH (c|v|d|m|deals|contacts|custom_field_values|migration_map)/, name + ': ' + plan);
-    assert.doesNotMatch(plan, /SCAN (c|v|d|m|deals|contacts|custom_field_values|migration_map)\b/, name + ': ' + plan);
-  }
-});
-
-test('бюджет как в браузерной загрузке: «1 500,50» → 1501, плохое значение — проблема строки (правка 14)', () => {
+test('бюджет как в браузерной загрузке: «1 500,50» → 1501, плохое значение — проблема строки (правка 14)', async () => {
   const settings = { pipeline: 'Продажи', deal_name: '{Н}', price: 'Б' };
-  const ok = run(
+  const ok = await run(
     'new_deals',
     settings,
     [
@@ -326,7 +316,7 @@ test('бюджет как в браузерной загрузке: «1 500,50»
   noProblems(ok);
   const prices = db.prepare("SELECT price FROM deals WHERE name LIKE 'Бюджет-%' ORDER BY name").pluck().all();
   assert.deepEqual(prices, [1501, 12000, 0]);
-  const bad = run('new_deals', settings, [
+  const bad = await run('new_deals', settings, [
     { Н: 'Минус', Б: '-5' },
     { Н: 'Слово', Б: 'много' },
     { Н: 'Огромный', Б: '1234567890123' },
@@ -338,9 +328,9 @@ test('бюджет как в браузерной загрузке: «1 500,50»
   assert.match(bad.problems[0].text, /Бюджет должен быть числом/);
 });
 
-test('компания: следующая строка с тем же названием без ИНН находит созданную с ИНН; длинные названия режутся по кодовым точкам (правка 15)', () => {
+test('компания: следующая строка с тем же названием без ИНН находит созданную с ИНН; длинные названия режутся по кодовым точкам (правка 15)', async () => {
   const settings = { pipeline: 'Продажи', deal_name: '{Н}', company: { name: 'К', inn: 'И', inn_field: 'ИНН' } };
-  const r = run(
+  const r = await run(
     'new_deals',
     settings,
     [
@@ -354,7 +344,7 @@ test('компания: следующая строка с тем же назв�
   assert.equal(r.summary['компаний найдено'], 1);
   // название длиннее 255 знаков из эмодзи: ровно 255 символов, без оборванной пары
   const long = '😀'.repeat(300);
-  const x = run(
+  const x = await run(
     'new_deals',
     { pipeline: 'Продажи', deal_name: '{Н}', company: { name: 'К' } },
     [
@@ -369,7 +359,7 @@ test('компания: следующая строка с тем же назв�
   assert.equal(Array.from(stored).length, 255);
   assert.ok(!/[\ud800-\udbff]$/.test(stored), 'пара не оборвана');
   // ё и е — одно и то же, невидимые символы не мешают
-  const y = run(
+  const y = await run(
     'new_deals',
     { pipeline: 'Продажи', deal_name: '{Н}', company: { name: 'К' } },
     [
@@ -382,7 +372,7 @@ test('компания: следующая строка с тем же назв�
   assert.equal(y.summary['компаний найдено'], 1);
 });
 
-test('свои поля по типу: дата, число, список без повторов регистра; не прошло — проблема строки с названием поля (правка 16)', () => {
+test('свои поля по типу: дата, число, список без повторов регистра; не прошло — проблема строки с названием поля (правка 16)', async () => {
   const dateF = field('deal', 'Дата визита', 'date'),
     numF = field('deal', 'Гостей', 'number'),
     kind = field('deal', 'Вид', 'select');
@@ -392,7 +382,7 @@ test('свои поля по типу: дата, число, список без
     deal_name: '{Н}',
     deal_fields: { 'Дата визита': 'Д', Гостей: 'Ч', Вид: 'В' },
   };
-  const r = run('new_deals', settings, [
+  const r = await run('new_deals', settings, [
     { Н: 'тип-1', Д: '05.03.2026', Ч: '12', В: 'Бар' },
     { Н: 'тип-2', Д: '30.02.2026', Ч: '12', В: 'бар' },
     { Н: 'тип-3', Д: 'вчера', Ч: '12', В: 'БАР' },
@@ -404,7 +394,7 @@ test('свои поля по типу: дата, число, список без
   );
   assert.match(r.problems[0].text, /Поле «Дата визита»/);
   assert.match(r.problems[2].text, /Поле «Гостей»: Введите число/);
-  const ok = run(
+  const ok = await run(
     'new_deals',
     settings,
     [
@@ -440,8 +430,8 @@ test('свои поля по типу: дата, число, список без
   );
 });
 
-test('имя контакта раскладывается на имя и фамилию, как в браузерной загрузке (правка 19)', () => {
-  run(
+test('имя контакта раскладывается на имя и фамилию, как в браузерной загрузке (правка 19)', async () => {
+  await run(
     'new_deals',
     { pipeline: 'Продажи', deal_name: '{Н}', contact: { name: 'Имя' } },
     [{ Н: 'имя-1', Имя: 'Иван Петров' }],
@@ -451,9 +441,28 @@ test('имя контакта раскладывается на имя и фам
   assert.deepEqual(c, { name: 'Иван Петров', first_name: 'Иван', last_name: 'Петров' });
 });
 
-test('теги: пустые убираются, переполнение 1000 знаков — остановка плана (правка 19)', () => {
+test('теги: пустые убираются, переполнение 1000 знаков — остановка плана (правка 19)', async () => {
   const big = Array.from({ length: 50 }, (_, i) => 'тег' + 'я'.repeat(30) + i);
-  const r = run('new_deals', { pipeline: 'Продажи', deal_name: '{Н}', tags: big }, [{ Н: 'т1' }]);
+  const r = await run('new_deals', { pipeline: 'Продажи', deal_name: '{Н}', tags: big }, [{ Н: 'т1' }]);
   assert.equal(r.blocked, true);
   assert.match(r.problems[0].text, /1000 знаков/);
+});
+
+// последним: в журнале запросов уже все пути движка — поиск по телефону, почте, полю и внешнему номеру, запись, повтор
+test('запросы загрузки идут по индексам: растущие таблицы не перебираются', async () => {
+  await run('new_deals', { pipeline: 'Продажи', deal_name: '{Н}', external_id: 'Номер' }, [
+    { Н: 'по номеру', Номер: '77' },
+  ]);
+  const queries = trace.queries();
+  trace.close();
+  for (const table of ['contacts', 'companies', 'deals', 'custom_field_values', 'migration_map'])
+    assert.ok(
+      queries.some(sql => /^\s*(SELECT|WITH)/i.test(sql) && sql.includes(table)),
+      'в журнале нет запроса к ' + table,
+    );
+  // компании по названию без ИНН: один перебор на план, индекса по названию без учёта регистра в базе нет
+  assert.deepEqual(
+    scansOf(db, queries).filter(line => !/^SCAN co .*ru_lower\(co\.name\) IN/.test(line)),
+    [],
+  );
 });

@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { startServer } from './access-helpers.mjs';
+import { declaredRoutes, newKeyToken, keyPrefix } from './crm-kit.mjs';
 
 const t = await startServer('access-stage5');
 const { db, call, login, owner, newRole, newUser } = t;
@@ -258,10 +259,12 @@ const managerRole = await newRole({
 });
 const keyPipe = await t.newPipeline('Воронка ключей');
 const ownerId = db.prepare("SELECT id FROM users WHERE email='admin@example.test'").pluck().get();
+// срок на час вперёд: со сроком «сейчас» два запроса подряд по разные стороны границы секунды
+// видели задачу то предстоящей, то просроченной, и сравнение ответов ключа и сессии падало
 const newTask = (title, dealId, userId) =>
   db
     .prepare('INSERT INTO tasks (title,deal_id,owner_id,created_by,due_at) VALUES (?,?,?,?,?)')
-    .run(title, dealId, userId, userId, new Date().toISOString());
+    .run(title, dealId, userId, userId, new Date(Date.now() + 3600e3).toISOString());
 // сотрудник роли менеджера, его кука и ключ нужного вида
 async function keyed(kind = 'mcp', roleId = managerRole.id) {
   const user = await newUser(roleId);
@@ -272,7 +275,6 @@ async function keyed(kind = 'mcp', roleId = managerRole.id) {
 }
 
 test('ключ MCP менеджера: /api/me — он сам, /api/deals — только его сделки, как в браузере', async () => {
-  const { currentVia } = await import('../server/db.js');
   const me = await keyed('mcp');
   const other = await newUser(managerRole.id);
   const mine = t.newDeal('Сделка владельца ключа', keyPipe.active, me.user.id);
@@ -283,9 +285,7 @@ test('ключ MCP менеджера: /api/me — он сам, /api/deals — �
 
   for (const path of ['/me', `/deals?pipeline_id=${keyPipe.id}`, '/tasks']) {
     const viaKey = await byKey(me.token, 'GET', path);
-    assert.equal(currentVia(), 'mcp', 'источник запроса по ключу MCP');
     const viaSession = await call(me.cookie, 'GET', path);
-    assert.equal(currentVia(), null, 'запрос по сессии источник сбрасывает');
     assert.equal(viaKey.status, 200, `${path}: ${JSON.stringify(viaKey.body).slice(0, 80)}`);
     assert.deepEqual(viaKey.body, viaSession.body, path);
   }
@@ -297,7 +297,6 @@ test('ключ MCP менеджера: /api/me — он сам, /api/deals — �
   // ключ API — тот же вход, источник «api»
   const api = await keyed('personal');
   assert.equal((await byKey(api.token, 'GET', '/me')).body.id, api.user.id);
-  assert.equal(currentVia(), 'api');
 });
 
 test('запись по ключу: смена этапа своей сделки — 200; чужой — 404; удаление без deals.delete — 403', async () => {
@@ -329,7 +328,6 @@ test('запись по ключу: смена этапа своей сделк�
 
 test('общий ключ в обычном маршруте — 401 «Этот ключ — для /api/v1 и /api/v4»', async () => {
   // общих ключей уже 50 (тест предела выше) — заводим прямо в базе, как ключ «Интеграций»
-  const { newKeyToken, keyPrefix } = await import('../server/integrations/api-keys.js');
   const token = newKeyToken();
   db.prepare(
     "INSERT INTO api_keys (name,token_hash,prefix,scopes_json,kind) VALUES ('Общий для входа',?,?,'[\"crm:read\"]','integration')",
@@ -571,8 +569,6 @@ test('настройки CRM по ключу — только чтение: за
 });
 
 test('сторож: каждая запись с правом настроек CRM отвечает ключу 403 до обработчика', async () => {
-  const { declaredRoutes } = await import('../server/access/route-access.js');
-  const { app } = await import('../server/index.js');
   const made = await issue(owner, { kind: 'mcp', name: 'Агент сторожа' });
   assert.equal(made.status, 201);
   const tables = db
@@ -585,7 +581,7 @@ test('сторож: каждая запись с правом настроек C
   const before = rows();
   const bad = [];
   let checked = 0;
-  for (const { method, path, access } of declaredRoutes(app)) {
+  for (const { method, path, access } of declaredRoutes()) {
     if (!['need', 'any'].includes(access.type) || ['GET', 'HEAD', 'OPTIONS'].includes(method)) continue;
     if (!access.codes.some(code => ADMIN_RIGHTS.includes(code))) continue;
     const r = await byKey(made.body.token, method === 'ALL' ? 'POST' : method, url(path).replace(/^\/api/, ''), {});
@@ -1001,29 +997,16 @@ test('общий ключ: ответы v4 и v1 прежние', async () => {
 });
 
 test('сторож: у каждого маршрута /api/v1, /api/v4 и /api/mcp — решение для личного ключа (keyRule)', async () => {
-  const { app } = await import('../server/index.js');
-  const missing = [];
-  let checked = 0,
-    mcp = 0;
-  for (const layer of app.router.stack) {
-    const route = layer.route;
-    if (!route) continue;
-    for (const path of Array.isArray(route.path) ? route.path : [route.path]) {
-      if (typeof path !== 'string' || !/^\/api\/(?:v[14]\/|mcp$)/.test(path)) continue;
-      checked++;
-      if (path === '/api/mcp') mcp++;
-      const rule = route.stack[1]?.handle?.keyRule;
-      if (!rule || !Array.isArray(rule.rights)) missing.push(`${Object.keys(route.methods)} ${path}`);
-    }
-  }
-  assert.deepEqual(missing, []);
-  assert.ok(checked >= 40, `проверено маршрутов: ${checked}`);
-  assert.equal(mcp, 1, 'маршрут /api/mcp под сторожем');
+  const keyed = declaredRoutes().filter(route => /^\/api\/(?:v[14]\/|mcp$)/.test(route.path));
+  assert.deepEqual(
+    keyed.filter(route => route.access.type !== 'key' || !Array.isArray(route.keyRights)).map(route => route.path),
+    [],
+  );
+  assert.ok(keyed.length >= 40, `проверено маршрутов: ${keyed.length}`);
+  assert.equal(keyed.filter(route => route.path === '/api/mcp').length, 1, 'маршрут /api/mcp под сторожем');
 });
 
 test('свип: личный ключ «свои» и ключ отчётов не видят чужих сделок, контактов, примечаний ни в одном GET v4 и v1', async () => {
-  const { declaredRoutes } = await import('../server/access/route-access.js');
-  const { app } = await import('../server/index.js');
   const R = await keyed('personal', reportKeyRole.id);
   const extra = {
     '/api/v4/today/aggregate': '?entity=leads&group_by[]=tag',
@@ -1040,7 +1023,7 @@ test('свип: личный ключ «свои» и ключ отчётов н
   const leaks = [];
   let checked = 0;
   for (const me of [B, R]) {
-    for (const { method, path } of declaredRoutes(app)) {
+    for (const { method, path } of declaredRoutes()) {
       if (method !== 'GET' || !/^\/api\/v[14]\//.test(path)) continue;
       const url = path.replace(/:id/g, String(idFor(path))).replace(/^\/api/, '') + (extra[path] || '');
       const r = await byKey(me.token, 'GET', url);
@@ -1083,7 +1066,7 @@ test('примечание через MCP-ключ — в журнале via=mcp
   assert.equal(journal.status, 200, JSON.stringify(journal.body));
   const item = journal.body.find(i => i.entity_id === deal && i.user_id === me.user.id);
   assert.equal(item.via, 'mcp');
-  const { authorLabel } = await import('../src/journal-author.js');
+  const { authorLabel } = await import('../src/journal-author.ts');
   assert.equal(authorLabel({ user_name: 'Мария', via: item.via }), 'Мария · через MCP');
   assert.equal(authorLabel({ user_name: 'Мария', via: 'api' }), 'Мария · через API');
   assert.equal(authorLabel({ user_name: 'Мария', via: null }), 'Мария');
@@ -1262,15 +1245,6 @@ test('два заголовка Authorization — 400 до всего: ни се
   assert.equal(db.prepare('SELECT name FROM deals WHERE id=?').pluck().get(mine), 'Сделка под двумя заголовками');
   // один заголовок — как раньше
   assert.equal((await rawCall('GET', '/me', { authorization: `Bearer ${me.token}` })).status, 200);
-  // bearerToken сам по себе тоже не обманывается вторым заголовком
-  const { bearerToken } = await import('../server/access/key-auth.js');
-  const fakeReq = values => ({
-    headersDistinct: { authorization: values },
-    get: name => (name.toLowerCase() === 'authorization' ? values[0] : undefined),
-  });
-  assert.equal(bearerToken(fakeReq(['Basic x', `Bearer ${me.token}`])), '');
-  assert.equal(bearerToken(fakeReq([`Bearer ${me.token}`, `Bearer ${me.token}`])), '');
-  assert.equal(bearerToken(fakeReq([`Bearer ${me.token}`])), me.token);
 });
 
 test('открытые маршруты по ключу — 401: вход, установка, приглашение, форма заявки; сессия не создаётся', async () => {
@@ -1316,7 +1290,6 @@ test('спящий ключ (роль без права; integration с влад
   const made = await issue(cookie, { kind: 'mcp', name: 'Уснувший' });
   assert.equal(made.status, 201);
   assert.equal((await call(owner, 'PATCH', `/roles/${role.id}`, { rights: ['deals.create'] })).status, 200);
-  const { newKeyToken, keyPrefix } = await import('../server/integrations/api-keys.js');
   const orphan = newKeyToken();
   db.prepare(
     "INSERT INTO api_keys (name,token_hash,prefix,scopes_json,user_id,kind) VALUES ('Integration с владельцем',?,?,'[\"crm:read\"]',?,'integration')",
@@ -1380,76 +1353,4 @@ test('вид ключа — только строка: ["mcp"] и {} — 400', a
       JSON.stringify(kind),
     );
   assert.equal(db.prepare('SELECT COUNT(*) FROM api_keys WHERE user_id=?').pluck().get(user.id), 0);
-});
-
-test('предел частоты: ключи одного сотрудника — один тяжёлый слот; браузер — по сессии; общий ключ — свой; /api/v4/events тяжёлый', async () => {
-  const express = (await import('express')).default;
-  const { createRateLimit } = await import('../server/rate-limit.js');
-  const { rateKeys } = await import('../server/index.js');
-  assert.ok(rateKeys, 'server/index.js отдаёт rateKeys');
-  let release;
-  const held = new Promise(resolve => (release = resolve));
-  const app = express();
-  app.use(
-    createRateLimit({ enabled: true, noLagTimer: true, ipBurst: 5, ipRps: 0.001, heavyConcurrency: 10, ...rateKeys }),
-  );
-  for (const path of ['/api/reports', '/api/v4/events', '/api/v4/today/history'])
-    app.get(path, async (_req, res) => {
-      await held;
-      res.json({ ok: true });
-    });
-  app.get('/api/me', (_req, res) => res.json({ ok: true }));
-  const server = app.listen(0, '127.0.0.1');
-  await new Promise(resolve => server.once('listening', resolve));
-  const base = `http://127.0.0.1:${server.address().port}`;
-  // запрос, который не получил 429, а встал ждать слота, — «ждёт» через секунду, а не вечное ожидание теста
-  const get = (path, headers = {}, ms = 1000) =>
-    fetch(base + path, { headers, signal: AbortSignal.timeout(ms) })
-      .then(async r => ({ status: r.status, body: await r.json() }))
-      .catch(() => ({ status: 'ждёт', body: {} }));
-  const pause = () => new Promise(resolve => setTimeout(resolve, 50));
-  try {
-    const me = await keyed('mcp');
-    const second = await issue(me.cookie, { kind: 'personal', name: 'Второй' });
-    assert.equal(second.status, 201);
-    const otherDevice = await login(me.user.email);
-    const other = await keyed('mcp');
-    const busy = 'Тяжёлый запрос уже выполняется. Повторите через 2 с';
-    const running = [get('/api/reports', bearer(me.token), 5000)];
-    await pause();
-    // ключи одного сотрудника делят слот (решения 21 и 22): второй ключ и тот же ключ на /api/v4/events — 429
-    for (const [path, token] of [
-      ['/api/reports', second.body.token],
-      ['/api/v4/events', me.token],
-    ]) {
-      const r = await get(path, bearer(token));
-      assert.deepEqual([r.status, r.body.error], [429, busy], `${path} по ключу`);
-    }
-    // браузер — свой слот на сессию, как раньше: ключ + сессия — два слота, две сессии сотрудника друг друга не
-    // держат (тест e2e журнала, человек с двух устройств); та же сессия второй раз — 429
-    running.push(get('/api/reports', { Cookie: me.cookie }, 5000));
-    await pause();
-    running.push(get('/api/v4/today/history', { Cookie: otherDevice }, 5000));
-    await pause();
-    const again = await get('/api/v4/today/history', { Cookie: me.cookie });
-    assert.deepEqual([again.status, again.body.error], [429, busy], 'та же сессия');
-    // другой сотрудник и общий ключ — свои слоты
-    running.push(get('/api/v4/events', bearer(other.token), 5000), get('/api/v4/events', bearer(sharedToken), 5000));
-    await pause();
-    release();
-    assert.deepEqual(
-      (await Promise.all(running)).map(r => r.status),
-      [200, 200, 200, 200, 200],
-      'ключ, сессия, вторая сессия, другой сотрудник, общий ключ',
-    );
-    // лавина выдуманных ключей с одного адреса — общее ведро адреса, а не по ведру на каждый ключ
-    const fakes = await Promise.all(
-      Array.from({ length: 8 }, (_, i) => get('/api/me', bearer('tcrm_' + String(i).repeat(43).slice(0, 43)))),
-    );
-    assert.ok(fakes.filter(r => r.status === 429).length >= 3, fakes.map(r => r.status).join(','));
-  } finally {
-    release();
-    server.closeAllConnections();
-    server.close();
-  }
 });

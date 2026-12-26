@@ -21,7 +21,7 @@ const MAX_WEBHOOK_BYTES = 1024 * 1024; // у вебхуков CRM тело не�
 const MAX_FILE_BYTES = 25 * 1024 * 1024; // файл больше — не качаем, сообщение уходит как не отправленное
 const CRM_ATTEMPTS = 5;
 
-// 1. Подпись. CRM считает HMAC-SHA256 от «время.тело» секретом подключения (server/integrations/webhook-queue.js).
+// 1. Подпись. CRM считает HMAC-SHA256 от «время.тело» секретом подключения (rust/crates/crm-server/src/hooks.rs).
 function isSigned(headers, rawBody) {
   const sentAt = Number(headers['x-today-crm-timestamp']);
   if (!Number.isFinite(sentAt) || Math.abs(Date.now() / 1000 - sentAt) > MAX_SIGNATURE_AGE_SEC) return false;

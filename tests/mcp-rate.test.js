@@ -13,7 +13,7 @@ const { base, call, login, newRole, newUser } = t;
 const reportsRole = await newRole({
   name: 'Отчёты по MCP',
   deal_scope: 'all',
-  rights: ['api.mcp', 'api.personal', 'reports.ceo', 'reports.rop', 'reports.control'],
+  rights: ['api.mcp', 'api.personal', 'deals.export', 'reports.ceo', 'reports.rop', 'reports.control'],
 });
 async function employee() {
   const user = await newUser(reportsRole.id);
@@ -37,39 +37,28 @@ async function tool(token, name, args = {}, query = '') {
   return { status: response.status, body };
 }
 
-// тяжёлый запрос, который держит слот, пока тело не дописано: предел частоты ставит запрос в очередь тяжёлых по
-// заголовкам, а разбор JSON ждёт тело. release() дописывает тело, ответ — когда сервер ответит
+// сделки с длинными именами: выгрузка больше того, что помещается в буферы соединения
+for (let i = 0; i < 40; i++)
+  t.db.prepare('INSERT INTO deals (name,stage_id) SELECT ?,MIN(id) FROM stages').run('Имя '.repeat(60000));
+
+// тяжёлый запрос, который держит слот, пока ответ не дочитан: клиент получает заголовки выгрузки и дальше не читает.
+// release() дочитывает ответ
 function holdHeavy(headers) {
-  const url = new URL(`${base}/reports/hold`);
-  const body = '{"x":1}';
+  const url = new URL(`${base}/export/deals.csv`);
   let release;
+  const released = new Promise(resolve => (release = resolve));
   const done = new Promise(resolve => {
-    const req = request(
-      {
-        host: url.hostname,
-        port: url.port,
-        path: url.pathname,
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Content-Length': body.length, ...headers },
-      },
-      res => {
-        res.resume();
-        res.on('end', () => resolve(res.statusCode));
-      },
-    );
+    const req = request({ host: url.hostname, port: url.port, path: url.pathname, headers }, async res => {
+      await released;
+      res.resume();
+      res.on('end', () => resolve(res.statusCode));
+    });
     req.on('error', () => resolve('ошибка'));
-    req.write(body.slice(0, 2));
-    release = () => req.end(body.slice(2));
+    req.end();
   });
   // упавший тест не оставляет висящий запрос: файл тестов иначе не завершится
-  let released = false;
-  const once = () => {
-    if (released) return;
-    released = true;
-    release();
-  };
-  after(once);
-  return { release: once, done };
+  after(release);
+  return { release, done };
 }
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -87,7 +76,7 @@ test('report через MCP, пока браузер того же сотруд�
   } finally {
     held.release();
   }
-  assert.notEqual(await held.done, 503);
+  assert.equal(await held.done, 200);
 });
 
 test('report через MCP, пока другой ключ того же сотрудника держит тяжёлый запрос: ответ без 503, после ожидания', async () => {
@@ -102,7 +91,7 @@ test('report через MCP, пока другой ключ того же сот
   assert.equal(r.status, 200, JSON.stringify(r.body));
   assert.equal(r.body.result.isError, false, r.body.result.content[0].text);
   assert.ok(took >= 1900, `ответ через ${took} мс: внутренний запрос должен был ждать слот`);
-  assert.notEqual(await held.done, 503);
+  assert.equal(await held.done, 200);
 });
 
 test('40 вызовов list_pipelines подряд: все успешны (внутренние 429 пережидаются)', async () => {
@@ -131,7 +120,7 @@ test('/api/mcp?q=1 с отчётом не держит общую очередь
   const viaMcp = tool(me.mcpKey, 'report', {}, '?q=1');
   await pause(200);
   const started = Date.now();
-  const r = await call(other.cookie, 'GET', '/reports/queue-probe');
+  const r = await call(other.cookie, 'GET', '/export/contacts.csv');
   const took = Date.now() - started;
   setTimeout(() => held.release(), 300);
   assert.notEqual(r.status, 503, JSON.stringify(r.body));

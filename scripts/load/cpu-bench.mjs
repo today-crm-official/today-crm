@@ -2,7 +2,7 @@
 // today CRM: одинаковая работа на одном ядре — SQLite в памяти и разбор JSON, как в отчётах. Запускается на тестовом
 // сервере и на боевой в одноразовом контейнере --cpus 1; отношение времён — поправка цифр теста на процессор боевой.
 //   node scripts/load/cpu-bench.mjs   → печатает время в мс (лучшее из трёх)
-import Database from 'better-sqlite3';
+import Database from '../lib/sqlite.mjs';
 
 const run = () => {
   const t0 = performance.now();

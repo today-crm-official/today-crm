@@ -1,5 +1,6 @@
 // ?lang=en|sr|ru в адресе (public/theme-boot.js): язык до первого кадра, запись в хранилище, параметр уходит из адреса.
 // Промо-сайт ведёт в демо по ссылке с ?lang
+import { browserSource } from './browser-source.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -30,7 +31,7 @@ test('?lang=en ставит язык, пишет его в браузер и у�
   assert.equal(r.lang, 'en');
   assert.equal(r.stored, 'en');
   assert.deepEqual(r.replaced, ['/deals?x=1#a']);
-  // вкладка помнит язык ссылки: вход не заменит его языком демо-директора (src/use-signed-in.js)
+  // вкладка помнит язык ссылки: вход не заменит его языком демо-директора (src/use-signed-in.ts)
   assert.equal(r.tab, 'en');
 });
 
@@ -47,15 +48,15 @@ test('незнакомый ?lang не трогает ни адрес, ни вы�
 });
 
 test('после входа язык с сервера не меняет язык из ссылки', () => {
-  const src = readFileSync(new URL('../src/use-signed-in.js', import.meta.url), 'utf8');
+  const src = readFileSync(browserSource('use-signed-in'), 'utf8');
   assert.match(src, /if \(!urlLang\(\)\) setLang\(auth\.lang \|\| settings\.lang\)/);
-  const i18n = readFileSync(new URL('../src/i18n.js', import.meta.url), 'utf8');
+  const i18n = readFileSync(browserSource('i18n'), 'utf8');
   assert.match(i18n, /URL_LANG_KEY = 'today-crm-lang-url'/);
 });
 
 test('демо: все посетители — один сеанс, пределы «на человека» широкие', () => {
   const src = readFileSync(new URL('../scripts/public-demo.mjs', import.meta.url), 'utf8');
-  const at = src.indexOf("await import('../server/index.js')");
+  const at = src.indexOf('await startCrm(');
   for (const name of ['RATE_LIMIT_BURST', 'RATE_LIMIT_RPS', 'HEAVY_PER_CLIENT', 'SEARCH_PER_CLIENT'])
     assert.ok(src.indexOf(`process.env.${name} ||=`) > -1 && src.indexOf(`process.env.${name} ||=`) < at, name);
 });

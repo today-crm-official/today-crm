@@ -16,12 +16,12 @@ test('today CRM: публичное демо не запускается вне 
   assert.match(run.stderr, /только в образе демо/);
 });
 test('today CRM: гость демо создаётся только скриптом демо, не сервером', () => {
-  const files = readdirSync('server', { recursive: true }).filter(f => f.endsWith('.js'));
+  const files = readdirSync('rust/crates', { recursive: true }).filter(f => f.endsWith('.rs'));
   assert.ok(
-    files.some(f => f.startsWith('routes')),
-    'маршруты в server/routes проверяются тоже',
+    files.some(f => f.startsWith('crm-core/src/auth')),
+    'вход и сотрудники проверяются тоже',
   );
-  for (const f of files) assert.ok(!readFileSync(`server/${f}`, 'utf8').includes('Гость демо'), f);
+  for (const f of files) assert.ok(!readFileSync(`rust/crates/${f}`, 'utf8').includes('Гость демо'), f);
   const demo = readFileSync('scripts/public-demo.mjs', 'utf8');
   assert.ok(
     demo.indexOf("process.env.VITE_PUBLIC_DEMO !== '1'") < demo.indexOf("'Гость демо'"),
@@ -29,9 +29,11 @@ test('today CRM: гость демо создаётся только скрип�
   );
 });
 
-test('today CRM: признак образа демо есть в итоговом образе, иначе демо не стартует', () => {
-  const docker = readFileSync('Dockerfile', 'utf8'),
-    last = docker.slice(docker.lastIndexOf('\nFROM '));
-  assert.match(last, /ARG VITE_PUBLIC_DEMO=0/);
-  assert.match(last, /ENV VITE_PUBLIC_DEMO=\$\{VITE_PUBLIC_DEMO\}/);
+test('today CRM: признак образа демо есть в образе со скриптом демо и в образе CRM, иначе демо не стартует', () => {
+  const stages = readFileSync('Dockerfile', 'utf8').split(/^FROM /m);
+  const stage = stages.find(text => text.split('\n')[0].endsWith(' AS crm'));
+  assert.match(stage, /ARG VITE_PUBLIC_DEMO=0/);
+  assert.match(stage, /ENV VITE_PUBLIC_DEMO=\$\{VITE_PUBLIC_DEMO\}/);
+  // образ демо собирается поверх образа CRM и наследует признак
+  assert.ok(stages.some(text => text.startsWith('crm AS demo\n')));
 });

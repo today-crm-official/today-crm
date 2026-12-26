@@ -28,9 +28,15 @@ CRM для небольшой команды продаж, которая ста
   [Подробно](docs/admin/integrations.md).
 - **Языки и вид.** Русский, английский и сербский интерфейс; светлая и тёмная тема; [скины](docs/user/skins.md).
 
+## Скорость
+
+Код пишем в расчёте на базу в 200 000 сделок и 50 менеджеров одновременно. Правила, проверки и известные слабые места —
+в [документации о скорости](docs/dev/performance.md).
+
 ## Запуск
 
-Нужен Node.js 22.12 или новее.
+Сервер CRM написан на Rust, интерфейс — на TypeScript и React. Для работы над кодом нужны [Rust](https://rustup.rs)
+и Node.js 24.3 или новее. На сервер CRM ставят в [Docker](docs/admin/install.md).
 
 ```bash
 npm ci
@@ -44,11 +50,13 @@ npm run dev
 
 ```bash
 npm run build
+(cd rust && cargo build --release --locked -p crm-server)
 npm start
 ```
 
-Адрес — `http://127.0.0.1:3001`. В Docker: `docker compose up --build -d`, CRM слушает только `127.0.0.1`. Наружу её
-открывают через обратный прокси с HTTPS и `COOKIE_SECURE=1` — [установка и запуск](docs/admin/install.md).
+Адрес — `http://127.0.0.1:3001`. В Docker: `docker compose up -d` (готовый образ выпуска), CRM слушает только `127.0.0.1`. Наружу её
+открывают через обратный прокси с HTTPS и `COOKIE_SECURE=1` — [установка и запуск](docs/admin/install.md). Там же —
+как включить [обновление кнопкой](docs/admin/install.md#кнопка-обновить) из настроек.
 
 Посмотреть заполненную CRM без настройки: `npm run build && npm run demo`, адрес `http://127.0.0.1:3002`
 (вымышленные данные, временная база).

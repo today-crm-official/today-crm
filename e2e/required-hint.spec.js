@@ -157,7 +157,7 @@ test('контакт в сделке: поля по порядку, «+ поле
   await page.setViewportSize(WIDE);
   const [first] = await api.stages();
   const mobile = uniquePhone();
-  // номер без маски, как в старых записях: «+7 900 5767079»
+  // номер без маски, как в старых записях: «+7 900 0001122»
   const contact = await api.post('/api/contacts', {
     name: uniqueName('Поля контакта'),
     phone: `+7 ${mobile.digits.slice(0, 3)} ${mobile.digits.slice(3)}`,

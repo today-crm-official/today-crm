@@ -1,144 +1,125 @@
 // Сторож пределов: список с сервера не обрезается молча.
 // В SQL каждый LIMIT идёт со страницей (OFFSET) или стоит в списке ниже с причиной; в интерфейсе нет .slice(0, N)
-// на 20 и больше строк. Новый предел — либо страницы и X-Total-Count (server/paging.js), либо строка здесь с причиной.
+// на 20 и больше строк. Новый предел — либо страницы и X-Total-Count (rust/crates/crm-core/src/deals/list.rs), либо строка здесь с причиной.
+import { browserFiles } from './browser-source.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { join, relative } from 'node:path';
 
 const root = new URL('..', import.meta.url).pathname;
+const crates = join(root, 'rust/crates');
+// исходники сервера без его тестов
 const walk = dir =>
-  readdirSync(dir).flatMap(name => {
-    const path = join(dir, name);
-    if (statSync(path).isDirectory()) return name === 'assets' ? [] : walk(path);
-    return /\.(js|jsx|mjs)$/.test(name) ? [path] : [];
+  readdirSync(dir, { withFileTypes: true }).flatMap(entry => {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) return entry.name === 'tests' ? [] : walk(path);
+    return /\.(rs|sql)$/.test(entry.name) && !/^(tests?|previous|contention)\.rs$/.test(entry.name) ? [path] : [];
   });
 
-// [файл, предел, сколько раз, почему можно]
+// [файл в rust/crates, предел, сколько раз, почему можно]
 const ALLOWED = [
   [
-    'server/comms/mailing-recipients.js',
+    'crm-core/src/comms/mailings.rs',
     'LIMIT @cap',
     1,
     'рассылка по открытым диалогам: до 2 000 уникальных клиентов, дубли пропускаем по курсору last_id',
   ],
   [
-    'server/duplicate-guard.js',
+    'crm-core/src/schema/comms.rs',
     'LIMIT 5000',
-    2,
-    'защита от дублей: первое заполнение ключей идёт по базе страницами по номеру записи, не список для экрана',
+    1,
+    'перенос ключа разговора conv_key: строки пачками по номеру до конца, один раз при подготовке базы',
   ],
   [
-    'server/access/policy.js',
-    'LIMIT ${GRANT_OWNERS_LIMIT',
+    'crm-core/src/access/people.rs',
+    'LIMIT 501',
     1,
     'допуск загрузки: список включённых сотрудников с потолком 500 (+1 — признак «больше»), не список для экрана',
   ],
   [
-    'server/import/plans.js',
+    'crm-core/src/import/plans.rs',
     'LIMIT ?',
     1,
     'строки плана загрузки читаются кусками по seq>курсор (до 10 000 строк в плане), не список для экрана',
   ],
   [
-    'server/search-index.js',
+    'crm-core/src/sql/search/index.rs',
     'LIMIT ?',
     1,
-    'фоновый разбор отметок search_dirty порциями по 500 с отдачей цикла событий',
+    'фоновый разбор отметок search_dirty порциями, пока очередь не опустеет',
   ],
   [
-    'server/activity-page.js',
+    'crm-core/src/sql/search/matched.rs',
     'LIMIT @limit',
     1,
-    'страницы по before=<id> и X-Total-Count: лента сделки, контакта, компании',
+    'счётчик видимых сделок: дальше половины найденного считать незачем, это выбор способа чтения, не список',
   ],
+  ['crm-server/src/search.rs', 'LIMIT 100000', 1, 'сколько отметок осталось: оценка срока для Retry-After, не список'],
+  ['crm-core/src/entities.rs', 'LIMIT @limit', 1, 'страницы по before=<id> и X-Total-Count: лента контакта и компании'],
+  ['crm-core/src/deals/card.rs', 'LIMIT @limit', 1, 'страницы по before=<id> и X-Total-Count: лента сделки'],
   [
-    'server/routes/deals.js',
-    'LIMIT ${BULK_MAX',
-    1,
-    'массовое действие: больше 10 000 сделок сервер отклоняет с сообщением',
-  ],
-  [
-    'server/routes/copy.js',
-    'LIMIT ${BULK_MAX',
-    1,
-    '«Копировать в» по фильтру: больше 10 000 сделок сервер отклоняет с сообщением',
-  ],
-  ['server/routes/files.js', 'LIMIT 30', 1, 'подсказки при выборе записи для файла: сужаются запросом'],
-  [
-    'server/access/access-log.js',
-    'LIMIT ${HISTORY_LIMIT',
-    1,
-    'история прав роли или сотрудника: последние 20 строк по замыслу, полный список — «Журнал действий»',
-  ],
-  ['server/duplicates.js', 'LIMIT ?', 1, 'журнал объединений: последние 50, отменить можно только недавнее'],
-  ['server/integrations/webhook-queue.js', 'LIMIT @limit', 1, 'очередь вебхуков: пачками до конца'],
-  [
-    'server/routes/deals.js',
+    'crm-core/src/deals/card/messages.rs',
     'LIMIT @limit',
     1,
-    'переписка сделки: последние 30 в карточке, раньше — страницами по курсору before=<id> (X-Next-Before) до конца',
+    'переписка сделки и окно чата: страницами по курсору before=<id> (X-Next-Before) до конца',
   ],
   [
-    'server/comms/threads.js',
-    'LIMIT @limit',
+    'crm-core/src/deals.rs',
+    'LIMIT 10001',
     1,
-    'окно чата: история одного разговора страницами по курсору before=<id> (X-Next-Before) до конца',
+    'массовое действие и «Копировать в»: больше 10 000 сделок сервер отклоняет с сообщением',
   ],
   [
-    'server/comms/chat-list.js',
-    'LIMIT @cap',
-    5,
-    'поиск диалогов в сделках, заявках и самостоятельных чатах: до 500 кандидатов на ветку, чтобы частое слово не передавало из потока всю базу, дальше уточнение запроса',
-  ],
-  [
-    'server/comms/chat-list.js',
-    'LIMIT @limit',
-    1,
-    'раздел «Диалоги»: разговоры страницами по курсору before=<номер последнего сообщения> (X-Next-Before) до конца',
-  ],
-  [
-    'server/comms/list.js',
-    'LIMIT @limit',
-    1,
-    'переписка для агента (list_communications): страницами по курсору before_id (_links.next) до конца, до 100 строк',
-  ],
-  [
-    'server/comms/list.js',
-    'LIMIT @scan',
-    1,
-    'переписка для агента за период: предел прочитанных строк за запрос (5000), дальше — курсор в _page и _links.next',
-  ],
-  [
-    'server/comms/thread-key.js',
-    'LIMIT @batch',
-    1,
-    'перенос ключа разговора conv_key: строки пачками по курсору id>@after до конца, один раз при подготовке базы',
-  ],
-  ['server/integrations/api-v1.js', 'LIMIT ?', 1, 'выгрузка сделок по курсору after=<id>: страницами до конца'],
-  ['server/integrations/admin-routes.js', 'LIMIT 50', 1, 'журнал доставок вебхука для отладки: последние 50'],
-  [
-    'server/deal-board.js',
+    'crm-core/src/deals/board.rs',
     'LIMIT @per',
     1,
     'первые карточки колонки доски; число колонки — в count, остальные догружаются страницами /api/deals?stage_id',
   ],
-  ['server/search-index.js', 'LIMIT 2000', 1, 'пересчёт поискового индекса пачками, пока очередь не опустеет'],
-  ['server/routes/tasks.js', 'LIMIT 3', 1, 'подсказки результата задачи: по замыслу не больше трёх'],
+  ['crm-core/src/entities/library.rs', 'LIMIT 30', 1, 'подсказки при выборе записи для файла: сужаются запросом'],
   [
-    'server/routes/import-export.js',
-    'LIMIT @limit',
-    2,
-    'выгрузка CSV потоком: пачки по id (after) до конца таблицы, server/csv.js streamCsv',
+    'crm-core/src/entities/settings.rs',
+    'LIMIT 20',
+    1,
+    'история прав роли или сотрудника: последние 20 строк по замыслу, полный список — «Журнал действий»',
   ],
+  [
+    'crm-core/src/entities/duplicates.rs',
+    'LIMIT 50',
+    1,
+    'журнал объединений: последние 50, отменить можно только недавнее',
+  ],
+  ['crm-core/src/entities/integrations.rs', 'LIMIT 50', 1, 'журнал доставок вебхука для отладки: последние 50'],
+  ['crm-core/src/entities/tasks.rs', 'LIMIT 3', 1, 'подсказки результата задачи: по замыслу не больше трёх'],
+  [
+    'crm-core/src/entities/chat_search.rs',
+    'LIMIT 500',
+    5,
+    'поиск диалогов в сделках, заявках и самостоятельных чатах: до 500 кандидатов на ветку, чтобы частое слово не читало всю базу, дальше уточнение запроса',
+  ],
+  [
+    'crm-core/src/entities/inbox.rs',
+    'LIMIT @take',
+    2,
+    'раздел «Диалоги»: разговоры страницами по курсору before=<номер последнего сообщения> (X-Next-Before) до конца',
+  ],
+  ['crm-core/src/api.rs', 'LIMIT @count', 1, 'выгрузка сделок v1 по курсору after=<id>: страницами до конца'],
+  [
+    'crm-core/src/api/v4/communications.rs',
+    'LIMIT @count',
+    2,
+    'переписка для агента: страницами по курсору before_id (_links.next) до конца; за период — предел прочитанных строк за запрос, дальше курсор',
+  ],
+  ['crm-server/src/hooks.rs', 'LIMIT ?2', 1, 'очередь вебхуков: пачками до конца'],
 ];
 
 test('сторож пределов: SQL-списки со страницами или с причиной в списке разрешённых', () => {
   const found = new Map();
-  for (const file of walk(join(root, 'server'))) {
-    const text = readFileSync(file, 'utf8'),
-      name = relative(root, file);
-    for (const match of text.matchAll(/\bLIMIT\s+(\d+|@\w+|\?|\$\{\w+)/g)) {
+  for (const file of ['crm-core/src', 'crm-server/src'].flatMap(dir => walk(join(crates, dir)))) {
+    // тесты внутри файла стоят в его конце
+    const text = readFileSync(file, 'utf8').split(/^#\[cfg\(test\)\]\nmod \w+ \{/m)[0],
+      name = relative(crates, file);
+    for (const match of text.matchAll(/\bLIMIT\s+(\d+|@\w+|\?\d*|\{\w*\})/g)) {
       if (match[1] === '1') continue;
       if (/OFFSET/.test(text.slice(match.index, match.index + 40))) continue;
       const key = `${name} | LIMIT ${match[1]}`;
@@ -154,8 +135,8 @@ test('сторож пределов: SQL-списки со страницами 
 
 test('сторож пределов: интерфейс не режет списки с сервера', () => {
   const cut = [];
-  for (const file of walk(join(root, 'src')))
+  for (const file of browserFiles)
     for (const match of readFileSync(file, 'utf8').matchAll(/\.slice\(0,\s*(\d+)\)/g))
       if (Number(match[1]) >= 20) cut.push(`${relative(root, file)}: ${match[0]}`);
-  assert.deepEqual(cut, [], 'список обрезан в браузере: нужна подгрузка страницами (paged-list.js, ListMore.jsx)');
+  assert.deepEqual(cut, [], 'список обрезан в браузере: нужна подгрузка страницами (paged-list.ts, ListMore.tsx)');
 });

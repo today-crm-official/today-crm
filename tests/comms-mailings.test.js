@@ -1,16 +1,17 @@
+// Рассылки по перепискам: права, отбор получателей, правка и запуск, отправка по таймеру сервера. Часы, паузы, сутки без
+// повторов, лимит и срок ответа мостика — rust/crates/crm-core/src/comms/mailings/queue_tests.rs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { startApi } from './api-harness.mjs';
+import { bridge, sleep, waitFor, withServer } from './comms-kit.mjs';
+import { roleForRights, threadKey } from './crm-kit.mjs';
+import { planOf, sqlTrace } from './sql-trace.mjs';
 
-const { admin, db, owner, addMember, pipeline, stages } = await startApi('mailings');
-const { roleForRights } = await import('../server/access/migrate.js');
-const { mailingTick, DUE_SQL, NEXT_SQL } = await import('../server/comms/mailing-queue.js');
-const { recipientsQuery, selectRecipients, OPT_OUT_SQL } = await import('../server/comms/mailing-recipients.js');
-const { threadKey } = await import('../server/comms/thread-key.js');
+const trace = sqlTrace();
+const { admin, base, db, owner, addMember, pipeline, stages } = await startApi('mailings', trace.env);
 const stage = stages.find(s => s.kind === 'active').id;
-const time = Date.parse('2026-12-16T08:00:00Z');
-const tick = (sec = 0) => mailingTick(new Date(time + sec * 1000));
+// вторая программа на той же базе, у которой рассылки идут каждые 20 мс, а не раз в секунду
+const ticking = run => withServer({ TODAY_CRM_MAILING_TICK_MS: '20' }, run);
 const make = (code, fields = {}) =>
   admin.post(
     '/integrations/links',
@@ -33,9 +34,10 @@ const form = link => ({
 });
 const create = (link, extra = {}, who = admin) => who.post('/mailings', { ...form(link), ...extra }, 201);
 const act = (id, action, status = 200, who = admin) => who.post('/mailings/' + id + '/' + action, {}, status);
-const launch = async link => act((await create(link)).mailing.id, 'start');
+// окно рассылки — круглые сутки: тест идёт в любое время
+const allDay = id => db.prepare("UPDATE mailings SET start_time='00:00',end_time='00:00' WHERE id=?").run(id);
+const reached = (id, check) => waitFor(() => check(get(id)));
 const get = id => db.prepare('SELECT * FROM mailings WHERE id=?').get(id);
-const result = (id, status) => db.prepare('UPDATE deal_communications SET status=? WHERE id=?').run(status, id);
 let seq = 0;
 function chat(
   link,
@@ -55,7 +57,7 @@ function chat(
   const deal = db
     .prepare("INSERT INTO deals(name,stage_id,owner_id,contact_id,tags,deleted_at) VALUES ('Счёт',?,?,?,?,?)")
     .run(stage, user, contactId, tag, deleted ? '2025-01-01' : null).lastInsertRowid;
-  const key = threadKey(link.id, channel, peer);
+  const key = threadKey(db, link.id, channel, peer);
   db.prepare(
     `INSERT INTO deal_communications (deal_id,kind,direction,source,integration_id,channel,peer,conv_key,body,created_at)
     VALUES (?,'message',?,'integration',?,?,?,?,'Текст',datetime('now',?))`,
@@ -101,7 +103,8 @@ test('только входящие живых видимых сделок, то
   await act(mailing.id, 'start', 200, client);
   chat(link, mine);
   await block(true);
-  assert.equal(tick(), undefined);
+  allDay(mailing.id);
+  await ticking(() => reached(mailing.id, row => row.state === 'done'));
   assert.equal(get(mailing.id).skipped, 1);
   assert.equal(get(mailing.id).state, 'done');
 });
@@ -136,73 +139,22 @@ test('нет загрузки списков, проверка полей, ро�
   await act((await create(link)).mailing.id, 'start', 409);
   await senders([user.id]);
   await act(mailing.id, 'stop', 403);
-  assert.equal(tick(), undefined);
+  await ticking(() => reached(mailing.id, row => row.state === 'paused'));
   assert.equal(get(mailing.id).reason, 'access');
   await senders([]);
   await act(mailing.id, 'stop');
 });
 
-test('время Москвы, задержка, пауза, новый процесс, лимит до завтра, остановка, фиксация и сутки без повторов', async () => {
-  const link = await make('schedule', { daily_limit: 1 });
+test('таймер сервера: сообщение, ответ мостика, ошибка и повтор, метка только в ленте', async () => {
+  const link = await make('timer');
   chat(link);
   chat(link);
-  const item = chat(link);
-  chat(link, { contact: item.contactId });
-  const { id, total } = await launch(link);
-  assert.equal(total, 3);
-  chat(link);
-  assert.equal(tick(-7200), undefined);
-  assert.equal(get(id).reason, 'hours');
-  const first = tick();
-  assert.ok(first);
-  assert.ok(get(id).next_ms >= time + 20000 && get(id).next_ms <= time + 30000);
-  assert.equal(tick(2), undefined);
-  const response = await admin.raw('/v1/messages/' + first, {
-    method: 'PATCH',
-    headers: { Authorization: 'Bearer ' + link.token, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ status: 'sent' }),
-  });
-  assert.equal(response.status, 200);
-  assert.equal(get(id).sent, 1);
-  await act(id, 'pause');
-  assert.equal(tick(50), undefined);
-  await act(id, 'resume');
-  assert.equal(tick(60), undefined);
-  assert.equal(get(id).reason, 'limit');
-  assert.equal(get(id).next_ms, time + 23 * 3600000);
-  assert.equal(selectRecipients({ user: owner }, get(id), time + 3600000).length, 3);
-  assert.equal(tick(22 * 3600), undefined);
-  execFileSync(process.execPath, [
-    '--input-type=module',
-    '-e',
-    `
-    import {db} from './server/index.js';
-    import {mailingTick} from './server/comms/mailing-queue.js';
-    if (!mailingTick(new Date(${time + 23 * 3600000}))) process.exitCode=1;
-    db.close();`,
-  ]);
-  const rows = db
-    .prepare('SELECT message_id,conv_key FROM mailing_recipients WHERE mailing_id=? AND message_id IS NOT NULL')
-    .all(id);
-  assert.equal(rows.length, 2);
-  assert.notEqual(rows[0].conv_key, rows[1].conv_key);
-  await act(id, 'stop');
-  result(rows[1].message_id, 'sent');
-  assert.equal(tick(48 * 3600), undefined);
-  assert.equal(get(id).state, 'stopped');
-  await act(id, 'resume', 409);
-});
-
-test('метка только в ленте, автор, подстановки, повтор, ошибки мостика и вебхука останавливают серию на пятой', async () => {
-  const link = await make('failures');
-  for (let i = 0; i < 6; i++) chat(link);
-  const { id } = await launch(link);
-  const message = tick();
-  const row = db.prepare('SELECT * FROM deal_communications WHERE id=?').get(message);
-  assert.equal(row.subject, 'mailing');
-  assert.equal(row.user_id, owner.id);
-  assert.equal(row.status, 'pending');
-  assert.equal(row.body, 'Анна · Owner · Счёт');
+  const { mailing } = await create(link);
+  const { id } = await act(mailing.id, 'start');
+  allDay(id);
+  const messages = db
+    .prepare('SELECT message_id FROM mailing_recipients WHERE mailing_id=? AND message_id IS NOT NULL ORDER BY seq')
+    .pluck();
   const payload = () =>
     JSON.parse(
       db
@@ -210,104 +162,53 @@ test('метка только в ленте, автор, подстановки,
         .pluck()
         .get(),
     );
-  const sent = payload();
-  assert.equal(sent.text, row.body);
-  assert.equal(sent.manager.id, owner.id);
-  assert.equal(sent.to, row.peer);
-  assert.ok(!('subject' in sent));
-  result(message, 'failed');
-  await admin.post('/deals/' + row.deal_id + '/communications/' + message + '/retry', {});
-  assert.deepEqual(payload(), sent);
-  result(message, 'sent');
-  assert.equal(get(id).errors, 0);
-  for (let i = 1; i <= 5; i++) {
-    const current = tick(i * 31);
-    assert.ok(current);
-    if (i === 2)
-      db.prepare(
-        "UPDATE webhook_deliveries SET status='failed' WHERE event_id=(SELECT event_id FROM mailing_recipients WHERE message_id=?)",
-      ).run(current);
-    else result(current, 'failed');
-  }
-  assert.equal(get(id).errors, 5);
-  assert.equal(get(id).state, 'paused');
-  assert.equal(get(id).reason, 'errors');
-  assert.equal(tick(300), undefined);
-  await act(id, 'stop');
-});
-
-test('состояние аккаунта, отсутствие связи и повторный вход', async () => {
-  const link = await make('offline');
-  chat(link);
-  const { id } = await launch(link);
-  for (const status of ['offline', 'reauth', 'online']) {
-    db.prepare(`UPDATE integration_links SET channels_json=? WHERE id=?`).run(
-      JSON.stringify([{ code: link.name, status, status_at: '2026-12-16 07:45:00' }]),
-      link.id,
-    );
-    assert.equal(tick(), undefined);
-    assert.equal(get(id).reason, status === 'reauth' ? status : 'offline');
+  const answer = async (message, status) =>
+    assert.equal((await bridge(base, link.token, 'messages/' + message, { status }, 'PATCH')).status, 200);
+  await ticking(async () => {
+    assert.ok(await waitFor(() => messages.all(id).length === 1), 'сообщение не ушло');
+    const [message] = messages.all(id);
+    const row = db.prepare('SELECT * FROM deal_communications WHERE id=?').get(message);
+    assert.deepEqual([row.subject, row.user_id, row.status], ['mailing', owner.id, 'pending']);
+    assert.equal(row.body, 'Анна · Owner · Счёт');
+    const sent = payload();
+    assert.deepEqual([sent.text, sent.manager.id, sent.to], [row.body, owner.id, row.peer]);
+    assert.ok(!('subject' in sent));
+    await answer(message, 'failed');
+    assert.equal(get(id).errors, 1);
+    await admin.post('/deals/' + row.deal_id + '/communications/' + message + '/retry', {});
+    assert.deepEqual(payload(), sent);
+    // пауза вышла, но прошлая доставка ещё без ответа: второе сообщение ждёт его
+    const hurry = () => db.prepare('UPDATE mailings SET next_ms=0 WHERE id=?').run(id);
+    hurry();
+    assert.ok(await reached(id, now => now.reason === 'pending'));
+    await answer(message, 'sent');
+    assert.deepEqual([get(id).sent, get(id).errors], [1, 0]);
+    await act(id, 'pause');
+    hurry();
+    await sleep(100);
+    assert.equal(messages.all(id).length, 1, 'на паузе рассылка молчит');
     await act(id, 'resume');
-  }
-  await act(id, 'stop');
+    assert.ok(await waitFor(() => messages.all(id).length === 2), 'второе сообщение не ушло');
+    await answer(messages.all(id)[1], 'sent');
+    hurry();
+    assert.ok(await reached(id, now => now.state === 'done'));
+    assert.equal(get(id).sent, 2);
+  });
+  await act(id, 'resume', 409);
 });
 
-test('один клиент в двух аккаунтах, сутки с момента отправки, отбор на старте и повторная проверка', async () => {
-  const first = await make('contact1'),
-    second = await make('contact2');
-  const item = chat(first);
-  chat(second, { contact: item.contactId });
-  const a = await launch(first);
-  const b = await launch(second);
-  const sent = tick();
-  assert.ok(sent);
-  assert.equal(tick(), undefined);
-  assert.equal(get(b.id).skipped, 1);
-  result(sent, 'sent');
-  assert.equal(get(a.id).state, 'done');
-  assert.equal(selectRecipients({ user: owner }, b, time + 86400000 - 1).length, 0);
-  assert.equal(selectRecipients({ user: owner }, b, time + 86400000).length, 1);
-});
-
-test('правка только в черновике, удаление входящего и сделки, отложенная доставка и откат при сбое', async () => {
+test('правка только в черновике, остановленную не продолжить', async () => {
   const link = await make('draft');
   chat(link);
-  chat(link);
-  const stale = chat(link);
-  const removed = chat(link);
   const { mailing } = await create(link);
   const path = '/mailings/' + mailing.id;
   const changed = await admin.put(path, { ...form(link), name: 'Новый текст' });
   assert.equal(changed.mailing.name, 'Новый текст');
   await act(mailing.id, 'start');
   await admin.put(path, form(link), 409);
-  db.prepare('UPDATE deals SET deleted_at=CURRENT_TIMESTAMP WHERE id=?').run(removed.deal);
-  db.prepare('DELETE FROM deal_communications WHERE deal_id=?').run(stale.deal);
-  assert.equal(tick(), undefined);
-  assert.equal(tick(1), undefined);
-  assert.equal(get(mailing.id).skipped, 2);
-  db.exec(`CREATE TEMP TRIGGER fail_mailing BEFORE INSERT ON webhook_events
-    WHEN NEW.event_type='message.send' BEGIN SELECT RAISE(ABORT,'тест отката'); END`);
-  try {
-    assert.throws(() => tick(2), /тест отката/);
-  } finally {
-    db.exec('DROP TRIGGER fail_mailing');
-  }
-  assert.equal(db.prepare('SELECT sent FROM messenger_daily WHERE integration_id=?').get(link.id), undefined);
-  assert.equal(
-    db.prepare("SELECT id FROM deal_communications WHERE integration_id=? AND subject='mailing'").get(link.id),
-    undefined,
-  );
-  const sent = tick(3);
-  assert.ok(sent);
-  assert.equal(tick(60), undefined);
-  assert.equal(get(mailing.id).reason, 'pending');
-  result(sent, 'sent');
-  const next = tick(66);
-  assert.ok(next);
-  assert.equal(tick(1900), undefined);
-  assert.equal(get(mailing.id).reason, 'timeout');
   await act(mailing.id, 'stop');
+  assert.equal(get(mailing.id).state, 'stopped');
+  await act(mailing.id, 'resume', 409);
 });
 
 test('2 000 уникальных получателей, первые 20, страницы и планы индексов', async () => {
@@ -317,6 +218,7 @@ test('2 000 уникальных получателей, первые 20, стр
   })();
   const last = chat(link);
   chat(link, { peer: last.peer });
+  trace.take();
   const { mailing, count, items } = await create(link);
   assert.equal(count, 2000);
   assert.equal(items.length, 20);
@@ -327,21 +229,27 @@ test('2 000 уникальных получателей, первые 20, стр
   assert.equal(page.headers.get('x-next-offset'), '30');
   assert.equal((await page.json()).length, 30);
   assert.equal((await admin.get(url + '&offset=1998')).length, 2);
-  const req = { user: owner };
-  for (const { sql, params } of [
-    recipientsQuery(req, mailing, time),
-    recipientsQuery(req, mailing, time, { deal_id: last.deal, conv_key: last.key, contact_id: last.contactId }),
-    { sql: OPT_OUT_SQL, params: { deal: last.deal, thread: last.key } },
-    { sql: DUE_SQL, params: [time] },
-    { sql: NEXT_SQL, params: [mailing.id, 'waiting'] },
-  ]) {
-    const plan = db
-      .prepare('EXPLAIN QUERY PLAN ' + sql)
-      .all(params)
-      .map(r => r.detail)
-      .join('\n');
-    assert.doesNotMatch(plan, /SCAN |TEMP B-TREE/);
-    assert.match(plan, /SEARCH /);
-  }
+  await admin.get(last.path);
+  allDay(mailing.id);
+  const event = db.prepare('SELECT max(id) FROM webhook_events').pluck();
+  const before = event.get();
+  await ticking(async () => assert.ok(await waitFor(() => event.get() > before)));
   await act(mailing.id, 'stop');
+  const queries = trace.queries();
+  const find = (what, ...marks) => {
+    const sql = queries.find(text => marks.every(mark => text.includes(mark)));
+    assert.ok(sql, 'нет в журнале: ' + what);
+    return [what, sql];
+  };
+  for (const [what, sql] of [
+    find('отбор', 'INDEXED BY idx_mailing_account', '@before'),
+    find('проверка перед отправкой', 'INDEXED BY sqlite_autoindex_comms_chats_1', '@thread'),
+    find('отказ клиента', 'mailing_optouts', 'contact_name'),
+    find('чья очередь', 'FROM mailings', 'next_ms<='),
+    find('следующий получатель', 'FROM mailing_recipients', 'ORDER BY seq LIMIT 1'),
+  ]) {
+    const plan = planOf(db, sql).join('\n');
+    assert.doesNotMatch(plan, /SCAN |TEMP B-TREE/, what);
+    assert.match(plan, /SEARCH /, what);
+  }
 });

@@ -10,7 +10,7 @@ import {
   splitPhones,
   typePhone,
   validEmail,
-} from '../src/phone-mask.js';
+} from '../src/phone-mask.ts';
 
 test('российский номер в любом написании — по маске', () => {
   for (const raw of ['89161234567', '+7 916 123 45 67', '8 (916) 123-45-67', '9161234567', '7-916-123-45-67'])

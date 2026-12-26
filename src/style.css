@@ -671,7 +671,7 @@ button:focus-visible {
 .nav-item {
   border: 0;
   background: none;
-  /* пункт — ссылка (main.jsx): без подчёркивания */
+  /* пункт — ссылка (main.tsx): без подчёркивания */
   text-decoration: none;
   height: 72px;
   width: 100%;
@@ -1179,7 +1179,7 @@ button:focus-visible {
   text-overflow: ellipsis;
   white-space: nowrap;
   max-width: 100%;
-  /* ссылка на сделку (src/TasksView.jsx): без подчёркивания, как прежняя кнопка */
+  /* ссылка на сделку (src/TasksView.tsx): без подчёркивания, как прежняя кнопка */
   text-decoration: none;
 }
 .task-due {
@@ -1293,7 +1293,7 @@ button:focus-visible {
   letter-spacing: var(--tracking);
 }
 /* строки подменю «База» той же высоты, что у «Сделок». Пункт со своим адресом — ссылка
-   (src/SectionMenu.jsx): вид тот же, без подчёркивания */
+   (src/SectionMenu.tsx): вид тот же, без подчёркивания */
 .lists-flyout > :is(button, a) {
   text-decoration: none;
   height: var(--row-h);
@@ -1544,7 +1544,7 @@ button:focus-visible {
   }
 }
 
-/* конец списка страницами (ListMore.jsx) */
+/* конец списка страницами (ListMore.tsx) */
 .list-more {
   padding: var(--space-12) var(--space-16);
   color: var(--muted);
@@ -1600,7 +1600,7 @@ s,
   color: var(--success);
   flex: none;
 }
-/* шапка списка «Контакты и компании» (main.jsx) — жила в стилях списка, который грузится отдельно */
+/* шапка списка «Контакты и компании» (main.tsx) — жила в стилях списка, который грузится отдельно */
 .entity-actions {
   position: relative;
 }

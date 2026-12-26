@@ -1,28 +1,12 @@
-/* global process, fetch */
+/* global fetch */
 // Общие помощники тестов прав: сервер на временной базе, вход, роли, сотрудники, отделы и воронки.
 // Роль и назначенные воронки сотрудника ставятся через API, как в интерфейсе (PATCH /api/users: role_id, pipeline_ids).
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { after } from 'node:test';
+import { openServer } from './api-harness.mjs';
 
-export async function startServer(prefix = 'access-stage2') {
-  const dir = mkdtempSync(join(tmpdir(), `today-crm-${prefix}-`));
-  Object.assign(process.env, {
-    DATABASE_PATH: join(dir, 'crm.db'),
-    UPLOAD_DIR: join(dir, 'uploads'),
-    NODE_ENV: 'test',
-  });
-  const { app, db } = await import('../server/index.js');
-  const server = await new Promise(done => {
-    const listener = app.listen(0, '127.0.0.1', () => done(listener));
-  });
-  const base = `http://127.0.0.1:${server.address().port}/api`;
-  after(() => {
-    server.close();
-    rmSync(dir, { recursive: true, force: true });
-  });
+// env — настройки процесса сервера сверх обычных
+export async function startServer(prefix = 'access-stage2', env = {}) {
+  const { db, base, dir, close, pid, output } = await openServer(prefix, env);
 
   // headers — дополнительные заголовки (Authorization: Bearer … для входа по ключу)
   const call = async (cookie, method, path, body, headers = {}) => {
@@ -122,6 +106,10 @@ export async function startServer(prefix = 'access-stage2') {
   return {
     db,
     base,
+    dir,
+    close,
+    pid,
+    output,
     call,
     login,
     owner,

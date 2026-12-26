@@ -1,4 +1,4 @@
-/* today CRM: палитра цвета этапа и тега (src/ColorPicker.jsx) */
+/* today CRM: палитра цвета этапа и тега (src/ColorPicker.tsx) */
 /* всплывающая палитра — поверх страницы, место считает ColorPicker (не режется краем панели) */
 .color-picker.is-floating.is-floating {
   position: fixed;

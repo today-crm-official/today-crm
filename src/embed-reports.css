@@ -1,4 +1,4 @@
-/* today CRM: окно «Отчётов» на промо-сайте (src/EmbedReports.jsx). Окно — вся высота рамки, отчёт листается внутри */
+/* today CRM: окно «Отчётов» на промо-сайте (src/EmbedReports.tsx). Окно — вся высота рамки, отчёт листается внутри */
 .embed-reports {
   display: flex;
   flex-direction: column;
@@ -39,7 +39,7 @@
 .reports-embed .btn-group > * {
   flex-shrink: 0;
 }
-/* подсказка по щелчку на сделку (src/EmbedReports.jsx): плашка внизу окна, над отчётом */
+/* подсказка по щелчку на сделку (src/EmbedReports.tsx): плашка внизу окна, над отчётом */
 .embed-hint {
   position: fixed;
   left: 50%;

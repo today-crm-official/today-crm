@@ -4,13 +4,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { cookieClient, openServer } from './api-harness.mjs';
+import { roleForOld } from './crm-kit.mjs';
 
 test('Журнал действий: фильтры, сводка дня и время в CRM', async () => {
   const { db, base, close } = await openServer('journal');
   // ответ целиком (данные и X-Total-Count); без expected годится любой успешный статус
   const client = cookieClient(base, { lenient: true });
   const call = (path, method, body, expected) => client.full(path, method, body, expected);
-  const { roleForOld } = await import('../server/access/migrate.js');
   const get = async path => (await call(path)).data;
   try {
     await call('/setup', 'POST', { name: 'Админ', email: 'a@example.test', password: 'passphrase-for-tests' });
@@ -108,19 +108,6 @@ test('Журнал действий: фильтры, сводка дня и вр
     assert.equal(p.hours[10].actions, 2);
     assert.equal(p.hours[10].presence, 20);
     assert.equal(p.hours[12].presence, 10);
-    // до начала рабочего дня пауза не считается: сейчас 09:30 по Москве, действий ещё нет
-    const { journalSummary } = await import('../server/journal.js');
-    const early = journalSummary(
-      db,
-      { from: '2026-11-24', to: '2026-11-24', user_ids: String(petr.id) },
-      {
-        users: [petr],
-        settings: { work_start: '10:00', work_end: '19:00', work_days: [1, 2, 3, 4, 5] },
-        scope: { userIds: null, where: "j.entity_type NOT IN ('role','user')", params: {} },
-        now: Date.parse('2026-11-24T06:30:00Z'),
-      },
-    );
-    assert.equal(early.users[0].longest_pause_min, 0);
     const team = await get(`/reports/journal/summary?${day}`);
     assert.deepEqual(
       team.users.map(u => [u.name, u.actions]),

@@ -2,11 +2,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { cookieClient, openServer } from './api-harness.mjs';
+import { roleForOld } from './crm-kit.mjs';
 
 test('группы воронок: создание, сквозной порядок, архив, удаление; правит только администратор', async () => {
   const { db, base, close } = await openServer('pgroups');
   const request = cookieClient(base);
-  const { roleForOld } = await import('../server/access/migrate.js');
   const pipelines = async () => Object.fromEntries((await request('/pipelines')).map(p => [p.id, p]));
   const groups = async () => Object.fromEntries((await request('/pipeline-groups')).map(g => [g.id, g]));
   try {

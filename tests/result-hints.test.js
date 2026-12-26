@@ -3,8 +3,9 @@
 // с набранного.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ghostTail, matchHint } from '../src/result-hints.js';
+import { ghostTail, matchHint } from '../src/result-hints.ts';
 import { cookieClient, openServer } from './api-harness.mjs';
+import { roleForOld } from './crm-kit.mjs';
 
 test('серый хвост: лучший ответ по началу набранного, без учёта регистра', () => {
   const hints = ['Не дозвонился', 'Перезвонить завтра', 'Перенесли встречу'];
@@ -22,7 +23,6 @@ test('серый хвост: лучший ответ по началу набр�
 test('сервер: свои частые ответы этого типа за 90 дней, не меньше двух раз, не больше трёх', async () => {
   const { db, base, close } = await openServer('result-hints');
   const call = cookieClient(base, { lenient: true });
-  const { roleForOld } = await import('../server/access/migrate.js');
   try {
     await call('/setup', 'POST', { name: 'Админ', email: 'a@example.test', password: 'passphrase-for-tests' });
     await call('/users', 'POST', {

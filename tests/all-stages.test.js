@@ -1,8 +1,8 @@
-// Этапы для фильтра «Все сделки» (src/all-stages.js): запись в воронки и этапы стирает запомненное, прочие — нет.
+// Этапы для фильтра «Все сделки» (src/all-stages.ts): запись в воронки и этапы стирает запомненное, прочие — нет.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-const { forgetStagesOnWrite, STAGE_WRITES } = await import('../src/all-stages.js');
+const { forgetStagesOnWrite, STAGE_WRITES } = await import('../src/all-stages.ts');
 
 test('этапы «Все сделки» забываются после правки воронок, порядка, этапов и возврата удалённого', () => {
   assert.equal(typeof forgetStagesOnWrite, 'function');

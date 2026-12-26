@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { sortDeals } from '../src/deal-table-sort.js';
+import { sortDeals } from '../src/deal-table-sort.ts';
 
 const rows = [
   {

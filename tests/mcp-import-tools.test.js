@@ -2,13 +2,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mcpRequest, mcpTool, startServer } from './access-helpers.mjs';
+import { sleep, withServer } from './comms-kit.mjs';
+import { personalKey } from './crm-kit.mjs';
 
-process.env.IMPORT_WAIT_APPLY_MS = '300';
-process.env.IMPORT_WAIT_COMPUTE_MS = '300';
-const t = await startServer('mcp-import-tools');
+const t = await startServer('mcp-import-tools', { IMPORT_WAIT_APPLY_MS: '300', IMPORT_WAIT_COMPUTE_MS: '300' });
+// вторая программа, у которой расчёт и запись плана длятся почти секунду
+const slowly = run => withServer({ IMPORT_TEST_SLEEP_MS: '900' }, second => run(second + '/mcp'));
 const { db, base, call, login, newRole, newUser, newPipeline } = t;
-const { accessFor } = await import('../server/access/policy.js');
-const { instructionsFor, IMPORT_PARAGRAPH } = await import('../server/mcp/instructions.js');
 const url = base + '/mcp';
 await newPipeline('Загрузка MCP');
 const IMPORT = ['api.mcp', 'deals.import', 'contacts.import', 'deals.edit', 'contacts.edit', 'contacts.create'];
@@ -21,7 +21,7 @@ async function agent(rights) {
   return {
     user,
     h,
-    tool: (name, args) => mcpTool(url, h, name, args),
+    tool: (name, args, at = url) => mcpTool(at, h, name, args),
     names: async () => (await mcpRequest(url, h, 'tools/list', {})).tools.map(x => x.name),
   };
 }
@@ -102,83 +102,56 @@ test('план с ошибками: import_apply отдаёт 409 с номер�
 });
 
 test('import_apply на долгом применении: «applying», второй вызов — результат (поток замедлен в тесте)', async () => {
-  try {
-    const a = await agent(IMPORT);
-    const r = await a.tool('import_preview', { kind: 'new_deals', settings: SETTINGS, rows: rows(4, 'Д'), done: true });
-    assert.equal(r.json.status, 'ready');
-    process.env.IMPORT_TEST_SLEEP_MS = '900'; // замедляется только применение
-    const slow = await a.tool('import_apply', { plan_id: r.json.plan_id });
+  const a = await agent(IMPORT);
+  const r = await a.tool('import_preview', { kind: 'new_deals', settings: SETTINGS, rows: rows(4, 'Д'), done: true });
+  assert.equal(r.json.status, 'ready');
+  await slowly(async at => {
+    const apply = () => a.tool('import_apply', { plan_id: r.json.plan_id }, at);
+    const slow = await apply();
     assert.equal(slow.isError, false, slow.text);
     assert.equal(slow.json.status, 'applying');
     assert.match(slow.json.next, /ещё раз/);
     // повторный import_apply во время записи: внешний POST /api/mcp ворота не ждёт, ответ приходит за срок ожидания маршрута
     const t0 = Date.now();
-    const again = await a.tool('import_apply', { plan_id: r.json.plan_id });
+    const again = await apply();
     assert.ok(Date.now() - t0 < 1500, `повтор ответил за ${Date.now() - t0} мс`);
     assert.ok(['applying', 'applied'].includes(again.json?.status), again.text);
     let last;
-    for (let i = 0; i < 20 && last?.json?.status !== 'applied'; i++)
-      last = await a.tool('import_apply', { plan_id: r.json.plan_id });
+    for (let i = 0; i < 20 && last?.json?.status !== 'applied'; i++) last = await apply();
     assert.equal(last.json.status, 'applied');
     assert.equal(db.prepare("SELECT COUNT(*) FROM deals WHERE name LIKE 'Д%'").pluck().get(), 4);
-  } finally {
-    delete process.env.IMPORT_TEST_SLEEP_MS;
-  }
+  });
 });
 
 test('второй расчёт того же сотрудника, пока идёт первый: 409 с понятным текстом (правка 2.4)', async () => {
-  process.env.IMPORT_TEST_SLEEP_MS = '900';
-  try {
-    const a = await agent(IMPORT);
-    const first = await a.tool('import_preview', {
-      kind: 'new_deals',
-      settings: SETTINGS,
-      rows: rows(2, 'Дв1'),
-      done: true,
-    });
+  const a = await agent(IMPORT);
+  const plan = (prefix, at) =>
+    a.tool('import_preview', { kind: 'new_deals', settings: SETTINGS, rows: rows(2, prefix), done: true }, at);
+  await slowly(async at => {
+    const first = await plan('Дв1', at);
     assert.equal(first.json.status, 'computing', 'расчёт идёт дольше срока ожидания маршрута: ' + first.text);
-    const second = await a.tool('import_preview', {
-      kind: 'new_deals',
-      settings: SETTINGS,
-      rows: rows(2, 'Дв2'),
-      done: true,
-    });
+    const second = await plan('Дв2', at);
     assert.equal(second.isError, true);
     assert.match(second.text, /уже идёт расчёт или применение/);
     // дождаться конца первого и убедиться, что после него второй считается
     let again;
     for (let i = 0; i < 20 && again?.json?.status !== 'ready'; i++) {
-      await new Promise(r => setTimeout(r, 150));
-      again = await a.tool('import_preview', { plan_id: first.json.plan_id });
+      await sleep(150);
+      again = await a.tool('import_preview', { plan_id: first.json.plan_id }, at);
     }
     assert.equal(again.json.status, 'ready');
-    delete process.env.IMPORT_TEST_SLEEP_MS;
-    const third = await a.tool('import_preview', {
-      kind: 'new_deals',
-      settings: SETTINGS,
-      rows: rows(2, 'Дв3'),
-      done: true,
-    });
-    assert.equal(third.json.status, 'ready');
-  } finally {
-    delete process.env.IMPORT_TEST_SLEEP_MS;
-  }
+  });
+  assert.equal((await plan('Дв3')).json.status, 'ready');
 });
 
 test('instructions: абзац про загрузку до 600 знаков, у администратора всё не длиннее 4000', async () => {
-  assert.ok(IMPORT_PARAGRAPH.length <= 600, String(IMPORT_PARAGRAPH.length));
-  const row = db
-    .prepare(
-      'SELECT u.id,u.name,u.email,u.group_id,u.role_id,r.name role_name,r.kind,r.rights_json,r.deal_scope,r.pipeline_scope,r.updated_at FROM users u JOIN roles r ON r.id=u.role_id WHERE u.email=?',
-    )
-    .get('admin@example.test');
-  const req = {
-    user: { id: row.id, name: row.name, email: row.email, role_name: row.role_name },
-    access: accessFor(row),
-  };
-  const text = instructionsFor(req, {});
+  const instructions = async h => (await mcpRequest(url, h, 'initialize', { capabilities: {} })).instructions;
+  const admin = db.prepare("SELECT id FROM users WHERE email='admin@example.test'").pluck().get();
+  const text = await instructions(personalKey(db, admin, 'mcp'));
   assert.ok(text.length <= 4000, String(text.length));
-  assert.ok(text.includes('import_help') && text.includes(IMPORT_PARAGRAPH));
-  const without = instructionsFor(req, { allowed: ['list_pipelines'], denied: ['import_preview'] });
-  assert.ok(!without.includes(IMPORT_PARAGRAPH));
+  const paragraph = text.split('\n').find(line => line.startsWith('Загрузка таблицы:'));
+  assert.ok(paragraph.includes('import_help') && paragraph.includes('import_apply'));
+  assert.ok(paragraph.length <= 600, String(paragraph.length));
+  const without = await instructions((await agent(['api.mcp'])).h);
+  assert.ok(!without.includes('Загрузка таблицы:'));
 });

@@ -1,0 +1,249 @@
+{
+  "tables": {
+    "pipelines": [
+      {
+        "name": "Партнёры",
+        "sort_order": 0,
+        "live": 1
+      }
+    ],
+    "stages": [
+      {
+        "pipeline": "Партнёры",
+        "name": "Новая",
+        "color": "#dce7fb",
+        "sort_order": 10,
+        "kind": "active"
+      },
+      {
+        "pipeline": "Партнёры",
+        "name": "В работе",
+        "color": "#dce7fb",
+        "sort_order": 20,
+        "kind": "active"
+      },
+      {
+        "pipeline": "Партнёры",
+        "name": "Успешно",
+        "color": "#dce7fb",
+        "sort_order": 10000,
+        "kind": "won"
+      },
+      {
+        "pipeline": "Партнёры",
+        "name": "Закрыто",
+        "color": "#dce7fb",
+        "sort_order": 11000,
+        "kind": "lost"
+      }
+    ],
+    "deals": [
+      {
+        "name": "Сделка 201",
+        "stage": "Новая",
+        "company": null,
+        "contact": "Без контактов",
+        "owner_id": 2,
+        "price": 201000,
+        "tags": "",
+        "created_at": "2025-10-09 08:56:41",
+        "updated_at": "2025-10-10 12:43:21"
+      },
+      {
+        "name": "Сделка 202",
+        "stage": "В работе",
+        "company": null,
+        "contact": "Олег Седов",
+        "owner_id": 3,
+        "price": 202000,
+        "tags": "",
+        "created_at": "2025-10-09 08:56:42",
+        "updated_at": "2025-10-10 12:43:22"
+      }
+    ],
+    "deal_contacts": [
+      {
+        "deal": "Сделка 201",
+        "contact": "Без контактов",
+        "created_at": "2025-10-09 08:56:41"
+      },
+      {
+        "deal": "Сделка 201",
+        "contact": "Мария Лукина",
+        "created_at": "2025-10-09 08:56:41"
+      },
+      {
+        "deal": "Сделка 202",
+        "contact": "Олег Седов",
+        "created_at": "2025-10-09 08:56:42"
+      }
+    ],
+    "deal_stage_history": [
+      {
+        "deal": "Сделка 201",
+        "from_stage_name": null,
+        "to_stage_name": "Новая",
+        "user_id": null,
+        "created_at": "2025-10-09 08:56:41"
+      },
+      {
+        "deal": "Сделка 202",
+        "from_stage_name": null,
+        "to_stage_name": "В работе",
+        "user_id": null,
+        "created_at": "2025-10-09 08:56:42"
+      }
+    ],
+    "notes": [
+      {
+        "deal": "Сделка 201",
+        "user_id": 2,
+        "body": "Партнёрская сделка",
+        "created_at": "2025-10-12 20:13:28"
+      }
+    ],
+    "entity_notes": [
+      {
+        "entity_type": "contact",
+        "user_id": 2,
+        "body": "Привет",
+        "created_at": "2025-10-12 20:13:30"
+      },
+      {
+        "entity_type": "company",
+        "user_id": 2,
+        "body": "Заметка о компании",
+        "created_at": "2025-10-12 20:13:32"
+      }
+    ],
+    "deal_communications": [
+      {
+        "deal": "Сделка 202",
+        "user_id": 2,
+        "kind": "call",
+        "direction": "incoming",
+        "body": "Звонок, 12 с",
+        "created_at": "2025-10-12 20:14:58",
+        "seen_at": "2025-10-12 20:14:58"
+      }
+    ],
+    "tasks": [
+      {
+        "title": "Партнёрская встреча",
+        "task_type": "Связаться",
+        "due_at": "2025-10-14T00:00:04.000Z",
+        "completed_at": null,
+        "completion_result": "",
+        "owner_id": 2,
+        "created_at": "2025-10-09 08:53:20",
+        "duration_minutes": 0,
+        "all_day": 0,
+        "created_by": null,
+        "deal": "Сделка 201",
+        "contact": null,
+        "company": null
+      }
+    ],
+    "custom_fields": [
+      {
+        "entity_type": "company",
+        "name": "ИНН",
+        "field_type": "text",
+        "options_json": [],
+        "sort_order": 0
+      },
+      {
+        "entity_type": "deal",
+        "name": "Бюджет",
+        "field_type": "number",
+        "options_json": [],
+        "sort_order": 1
+      },
+      {
+        "entity_type": "deal",
+        "name": "Источник",
+        "field_type": "text",
+        "options_json": [],
+        "sort_order": 0
+      }
+    ],
+    "custom_field_values": [
+      {
+        "entity_type": "company",
+        "name": "ИНН",
+        "value": "7701234567"
+      },
+      {
+        "entity_type": "deal",
+        "name": "Источник",
+        "value": "Партнёр"
+      }
+    ],
+    "attachments": [
+      {
+        "filename": "extra.pdf",
+        "byte_size": 9,
+        "mime_type": "application/pdf",
+        "entity_type": "deal"
+      }
+    ],
+    "contacts": [
+      {
+        "name": "Без контактов",
+        "phone": "",
+        "work_phone": "",
+        "email": "",
+        "position": "",
+        "tags": "",
+        "created_at": "2025-06-15 15:06:53",
+        "owner_id": 2,
+        "company": null
+      },
+      {
+        "name": "Мария Лукина",
+        "phone": "+7 (999) 444-55-66",
+        "work_phone": "",
+        "email": "",
+        "position": "",
+        "tags": "",
+        "created_at": "2025-06-15 15:06:54",
+        "owner_id": 2,
+        "company": "ООО Ромашка"
+      },
+      {
+        "name": "Олег Седов",
+        "phone": "+7 (999) 777-88-99",
+        "work_phone": "",
+        "email": "oleg@example.test",
+        "position": "",
+        "tags": "",
+        "created_at": "2025-06-15 15:06:55",
+        "owner_id": 2,
+        "company": null
+      }
+    ],
+    "companies": [
+      {
+        "name": "ООО Ромашка",
+        "phone": "",
+        "email": "",
+        "website": "",
+        "address": "",
+        "tags": "",
+        "created_at": "2025-06-15 15:08:20",
+        "owner_id": 2
+      }
+    ]
+  },
+  "files": 1,
+  "verify": {
+    "Сделки": [2, 2],
+    "Контакты": [3, 3],
+    "Компании": [1, 1],
+    "Задачи": [1, 1],
+    "Этап «В работе»": [1, 1],
+    "Этап «Новая»": [1, 1],
+    "Вложения": [1, 1],
+    "Примечания и звонки": [4, 4]
+  }
+}

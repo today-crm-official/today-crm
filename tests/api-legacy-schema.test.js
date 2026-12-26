@@ -4,8 +4,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import Database from 'better-sqlite3';
 import { expectFields, peek } from './api-harness.mjs';
+import { createDb, Database } from './crm-kit.mjs';
 
 // схема базы до появления ответственного, адреса и закрепления заметок
 const OLD_SCHEMA = [
@@ -32,8 +32,6 @@ test('старая база получает ответственного у к�
     for (const statement of OLD_SCHEMA) before.exec(statement);
     before.close();
 
-    const dbModule = await import('../server/db.js');
-    const { createDb } = dbModule;
     const after = createDb(oldFile);
     try {
       const company = peek(after, 'SELECT name,tags,owner_id FROM companies WHERE id=1');

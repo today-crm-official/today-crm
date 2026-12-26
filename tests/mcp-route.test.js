@@ -3,14 +3,14 @@
 // входят.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { request } from 'node:http';
 import { startServer } from './access-helpers.mjs';
+import { keyPrefix, mcpCatalog, sha256 } from './crm-kit.mjs';
 
 const t = await startServer('mcp-route');
 const { db, base, call, login, owner, newRole, newUser, newPipeline, newDeal } = t;
-const { app } = await import('../server/index.js');
-const { bindToolRights } = await import('../server/routes/mcp.js');
-const { loopback } = await import('../server/mcp/loopback.js');
-const { TOOLS } = await import('../server/mcp/tools.js');
+const TOOLS = mcpCatalog().map(({ schema, write }) => ({ name: schema.name, write }));
 
 const DENIED = 'Нет прав на это действие';
 const DEAD = 'Ключ не действует';
@@ -155,7 +155,7 @@ test('tools/list по роли: без reports.* нет report, compare_managers
   );
   const manager = await toolNames((await keyed()).token);
   for (const name of ['move_lead_stage', 'add_task', 'complete_task', 'add_note']) assert.ok(manager.includes(name));
-  // администратор видит все по порядку списка (28 прежних и три инструмента загрузки)
+  // администратор видит все по порядку списка каталога
   const adminKey = await call(owner, 'POST', '/me/keys', { kind: 'mcp', name: 'Админ' });
   assert.equal(adminKey.status, 201);
   assert.deepEqual(
@@ -172,7 +172,7 @@ test('initialize и server/discover отдают инструкцию по кл�
     clientInfo: { name: 'test', version: '1' },
   });
   assert.equal(init.status, 200, JSON.stringify(init.body));
-  const { version } = JSON.parse((await import('node:fs')).readFileSync(new URL('../package.json', import.meta.url)));
+  const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url)));
   assert.deepEqual(init.body.result.serverInfo, { name: 'today-crm', version });
   const text = init.body.result.instructions;
   assert.match(text, new RegExp(`от имени сотрудника ${me.user.name}, роль «Только MCP без отчётов»`));
@@ -204,11 +204,10 @@ test('initialize и server/discover отдают инструкцию по кл�
 });
 
 test('общий ключ crm:read — 401 «Этот ключ — для /api/v1 и /api/v4», внутренних запросов нет', async () => {
-  const { createHash } = await import('node:crypto');
   const token = 'tcrm_' + 'M'.repeat(43);
   db.prepare(
     "INSERT INTO api_keys (name,token_hash,prefix,scopes_json,kind) VALUES ('Общий MCP',?,?,?,'integration')",
-  ).run(createHash('sha256').update(token).digest('hex'), token.slice(0, 13), JSON.stringify(['crm:read']));
+  ).run(sha256(token), keyPrefix(token), JSON.stringify(['crm:read']));
   for (const method of ['tools/list', 'initialize']) {
     const r = await mcp(token, method);
     assert.deepEqual([r.status, r.body], [401, { error: SHARED_ONLY }], method);
@@ -261,7 +260,6 @@ test('отключённый сотрудник: его ключ MCP — 401 «�
 });
 
 test('два заголовка Authorization на /api/mcp — отказ, ключ не принят ни первым, ни вторым', async () => {
-  const { request } = await import('node:http');
   const me = await keyed();
   const url = new URL(`${base}/mcp`);
   const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
@@ -337,143 +335,8 @@ test('Mcp-Session-Id не выдаётся и не мешает', async () => {
   );
 });
 
-test('права инструментов выведены из маршрутов: report — reports.ceo,rop,control; add_note — notes.create', () => {
-  const rights = bindToolRights(app, TOOLS);
-  assert.equal(rights.size, TOOLS.length);
-  assert.deepEqual(rights.get('report'), { rights: ['reports.ceo', 'reports.rop', 'reports.control'], write: false });
-  assert.deepEqual(rights.get('add_note'), { rights: ['notes.create'], write: true });
-  assert.deepEqual(rights.get('move_lead_stage'), { rights: ['deals.edit'], write: true });
-  assert.deepEqual(rights.get('list_leads'), { rights: [], write: false });
-  assert.deepEqual(rights.get('list_events'), { rights: ['see.notes'], write: false });
-  assert.deepEqual(rights.get('compare_managers'), { rights: ['reports.compare'], write: false });
-  // маршрута нет или он объявлен иначе — ошибка при запуске
-  const fake = (routes, write = false) => [{ name: 'выдуманный', routes, write }];
-  assert.throws(
-    () => bindToolRights(app, fake(['GET /api/v4/nope'])),
-    /^Error: Инструмент MCP выдуманный: маршрут GET \/api\/v4\/nope не найден$/,
-  );
-  assert.throws(
-    () => bindToolRights(app, fake(['GET /api/me'])),
-    /^Error: Инструмент MCP выдуманный: маршрут GET \/api\/me не найден$/,
-  );
-  assert.throws(() => bindToolRights(app, fake(['POST /api/v4/leads/pipelines'])), /не найден/);
-});
-
-test('внутренний запрос: только адреса /api, не /api/mcp и без «..»; только ключ запроса; отмена — без запросов', async () => {
-  const port = Number(new URL(base).port);
-  const seen = [];
-  const req = {
-    socket: { localAddress: '127.0.0.1', localPort: port },
-    ip: '127.0.0.1',
-    get: name => ({ authorization: 'Bearer tcrm_' + 'x'.repeat(43), cookie: owner })[name.toLowerCase()],
-  };
-  const io = loopback(req, new AbortController().signal);
-  for (const path of [
-    '/api/mcp',
-    '/api/mcp/',
-    '/api/mcp?x=1',
-    '/api/v4/../mcp',
-    '/api/v4/%2e%2e/mcp',
-    '/api/v4/./leads',
-    '/mcp/today-crm.py',
-    'http://example.com/api/v4/leads',
-    '//example.com/api/v4/leads',
-  ])
-    await assert.rejects(io.call('GET', path), /внутренний запрос/, path);
-  await assert.rejects(io.call('DELETE', '/api/deals/1'), /внутренний запрос/);
-  // заголовок куки не передаётся: выдуманный ключ без куки — 401 «Ключ не действует»
-  const r = await io.call('GET', '/api/me');
-  seen.push(r.status);
-  assert.deepEqual([r.status, JSON.parse(r.text)], [401, { error: DEAD }]);
-  // запрос уже отменён — новых запросов нет
-  const aborted = new AbortController();
-  aborted.abort();
-  await assert.rejects(loopback(req, aborted.signal).call('GET', '/api/me'), /отмен|закрыл/);
-});
-
-// сбой соединения — нейтральный текст без адресов (подробности — только в журнал сервера);
-// общий срок вызова — 120 с на все страницы и повторы
-test('внутренний запрос: сбой соединения — «CRM не ответила, попробуйте ещё раз» без адреса; срок вызова — «Запрос занял слишком много времени»', async () => {
-  const { createServer } = await import('node:http');
-  const stub = port => ({
-    socket: { localAddress: '127.0.0.1', localPort: port },
-    ip: '127.0.0.1',
-    get: name => ({ authorization: 'Bearer tcrm_' + 'x'.repeat(43) })[name.toLowerCase()],
-  });
-  // порт, на котором никого нет
-  const closed = createServer();
-  await new Promise(resolve => closed.listen(0, '127.0.0.1', resolve));
-  const deadPort = closed.address().port;
-  await new Promise(resolve => closed.close(resolve));
-  const logged = [];
-  const original = console.error;
-  console.error = (...args) => logged.push(args.map(String).join(' '));
-  try {
-    await assert.rejects(loopback(stub(deadPort), new AbortController().signal).call('GET', '/api/me'), error => {
-      assert.equal(error.message, 'CRM не ответила, попробуйте ещё раз');
-      return true;
-    });
-  } finally {
-    console.error = original;
-  }
-  assert.ok(
-    logged.some(line => line.includes('ECONNREFUSED')),
-    logged.join('\n'),
-  );
-
-  // сервер всё время отвечает 429 с Retry-After: 1 — повторы обрываются общим сроком
-  const busy = createServer((_req, res) => {
-    res.writeHead(429, { 'Retry-After': '1', 'Content-Type': 'application/json' });
-    res.end('{"error":"занято"}');
-  });
-  await new Promise(resolve => busy.listen(0, '127.0.0.1', resolve));
-  try {
-    const started = Date.now();
-    await assert.rejects(
-      loopback(stub(busy.address().port), new AbortController().signal, { deadlineMs: 300 }).call('GET', '/api/me'),
-      error => {
-        assert.equal(error.message, 'Запрос занял слишком много времени');
-        return true;
-      },
-    );
-    assert.ok(Date.now() - started < 900, `${Date.now() - started} мс`);
-  } finally {
-    busy.closeAllConnections();
-    busy.close();
-  }
-  const { DEADLINE_MS } = await import('../server/mcp/loopback.js');
-  assert.equal(DEADLINE_MS, 120_000);
-});
-
-test('внутренний запрос: страница молчит дольше срока страницы — свой код, общий срок не вышел', async () => {
-  const { createServer } = await import('node:http');
-  const { PAGE_TIME_UP } = await import('../server/mcp/tools.js');
-  const silent = createServer(() => {});
-  await new Promise(resolve => silent.listen(0, '127.0.0.1', resolve));
-  const stub = {
-    socket: { localAddress: '127.0.0.1', localPort: silent.address().port },
-    ip: '127.0.0.1',
-    get: name => ({ authorization: 'Bearer tcrm_' + 'x'.repeat(43) })[name.toLowerCase()],
-  };
-  try {
-    await assert.rejects(
-      loopback(stub, new AbortController().signal, { pageMs: 200 }).call('GET', '/api/me'),
-      error => {
-        assert.equal(error.code, PAGE_TIME_UP);
-        assert.equal(error.message, 'CRM не ответила на запрос за 1 секунд');
-        assert.equal(error.seconds, 1);
-        return true;
-      },
-    );
-  } finally {
-    silent.closeAllConnections();
-    silent.close();
-  }
-});
-
-// финальная проверка: тело больше предела express.json (1 МБ) — короткая ошибка JSON-RPC после входа по ключу, без 500
-// и без стека в журнале сервера
-test('тело /api/mcp больше 1 МБ — 413 и −32600 «Запрос больше 1 МБ», без 500 и без стека в журнале', async () => {
+// финальная проверка: тело больше предела (1 МБ) — короткая ошибка JSON-RPC после входа по ключу
+test('тело /api/mcp больше 1 МБ — 413 и −32600 «Запрос больше 1 МБ»', async () => {
   const me = await keyed();
   const huge = JSON.stringify({
     jsonrpc: '2.0',
@@ -481,21 +344,28 @@ test('тело /api/mcp больше 1 МБ — 413 и −32600 «Запрос �
     method: 'tools/call',
     params: { name: 'list_leads', arguments: { query: 'я'.repeat(700_000) } },
   });
-  const logged = [];
-  const original = console.error;
-  console.error = (...args) => logged.push(args.map(String).join(' '));
-  try {
-    const r = await mcp(me.token, null, null, { raw: huge });
-    assert.equal(r.status, 413, JSON.stringify(r.body));
-    assert.deepEqual(r.body, { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Запрос больше 1 МБ' } });
-    // без ключа — как всегда, 401 до разбора
-    const noKey = await mcp(null, null, null, { raw: huge });
-    assert.equal(noKey.status, 401);
-  } finally {
-    console.error = original;
-  }
-  assert.deepEqual(logged, []);
+  const r = await mcp(me.token, null, null, { raw: huge });
+  assert.equal(r.status, 413, JSON.stringify(r.body));
+  assert.deepEqual(r.body, { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Запрос больше 1 МБ' } });
+  // без ключа — как всегда, 401 до разбора
+  const noKey = await mcp(null, null, null, { raw: huge });
+  assert.equal(noKey.status, 401);
   // обычный запрос после большого — работает
   const ping = await mcp(me.token, 'ping');
   assert.deepEqual([ping.status, ping.body.result], [200, {}]);
+});
+
+test('инструмент не отдаёт ответ CRM больше 16 МБ', async () => {
+  const me = await keyed();
+  const deal = newDeal('Длинные примечания', pipe.active, me.user.id);
+  const add = db.prepare('INSERT INTO notes (deal_id,body) VALUES (?,?)');
+  db.transaction(() => {
+    for (let i = 0; i < 250; i++) add.run(deal, 'x'.repeat(70 * 1024));
+  })();
+  const list = limit =>
+    mcp(me.token, 'tools/call', { name: 'list_notes', arguments: { entity: 'leads', entity_id: deal, limit } });
+  const large = await list(250);
+  assert.equal(large.body.result.isError, true);
+  assert.match(large.body.result.content[0].text, /больше 16 МБ: сузьте запрос/);
+  assert.equal((await list(5)).body.result.isError, false);
 });

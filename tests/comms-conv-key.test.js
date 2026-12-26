@@ -5,12 +5,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { startApi, uniq } from './api-harness.mjs';
+import { threadKey as keyOf, upgradedCopy } from './crm-kit.mjs';
+import { planOf, sqlTrace } from './sql-trace.mjs';
 
-const api = await startApi('comms-conv-key');
+const trace = sqlTrace();
+const api = await startApi('comms-conv-key', trace.env);
 const { db, admin, stages } = api;
 const activeStage = stages.find(stage => stage.kind === 'active');
-const { threadKey, backfillConvKeys } = await import('../server/comms/thread-key.js');
-const threads = await import('../server/comms/threads.js');
+const threadKey = (linkId, channel, peer) => keyOf(db, linkId, channel, peer);
 
 const link = name =>
   Number(
@@ -130,20 +132,27 @@ const oldUnseen = (dealId, thread) =>
 
 // --- перенос ---
 
-test('перенос: conv_key старых строк пачками, тот же HMAC; повтор ничего не меняет', () => {
-  const filled = backfillConvKeys(db, { batch: 3 });
-  assert.equal(filled, ids.length + 1 - 2, 'все строки подключений, кроме ручной и пустого собеседника');
+test('перенос: conv_key старых строк, тот же HMAC; повтор ничего не меняет', () => {
+  const keyIn = base => id => base.prepare('SELECT conv_key FROM deal_communications WHERE id=?').pluck().get(id);
+  const filled = upgradedCopy(db, copy =>
+    copy.prepare("DELETE FROM app_settings WHERE key='comms_conv_key_filled'").run(),
+  );
   for (const id of [...ids, orphan]) {
-    const row = db.prepare('SELECT integration_id,channel,peer,conv_key FROM deal_communications WHERE id=?').get(id);
-    assert.equal(row.conv_key, threadKey(row.integration_id, row.channel, row.peer), `строка ${id}`);
+    const row = db.prepare('SELECT integration_id,channel,peer FROM deal_communications WHERE id=?').get(id);
+    // ручная запись и пустой собеседник — без ключа
+    const expected = row.integration_id && row.peer ? threadKey(row.integration_id, row.channel, row.peer) : null;
+    assert.equal(keyIn(filled)(id), expected, `строка ${id}`);
+    db.prepare('UPDATE deal_communications SET conv_key=? WHERE id=?').run(expected, id);
   }
-  db.prepare('UPDATE deal_communications SET integration_id=NULL WHERE id=?').run(orphan);
-  // ручная запись и пустой собеседник — без ключа
-  assert.equal(db.prepare('SELECT conv_key FROM deal_communications WHERE id=?').pluck().get(ids[6]), null);
-  assert.equal(db.prepare('SELECT conv_key FROM deal_communications WHERE id=?').pluck().get(ids[7]), null);
-  assert.equal(backfillConvKeys(db, { batch: 3 }), 0);
   // подготовка базы отмечает перенос сделанным: следующий запуск таблицу не перебирает
-  assert.equal(db.prepare("SELECT value FROM app_settings WHERE key='comms_conv_key_filled'").pluck().get(), '1');
+  assert.equal(filled.prepare("SELECT value FROM app_settings WHERE key='comms_conv_key_filled'").pluck().get(), '1');
+  const again = upgradedCopy(filled, copy =>
+    copy.prepare('UPDATE deal_communications SET conv_key=NULL WHERE id=?').run(ids[0]),
+  );
+  assert.equal(keyIn(again)(ids[0]), null, 'повторный запуск строки не трогает');
+  filled.close();
+  again.close();
+  db.prepare('UPDATE deal_communications SET integration_id=NULL WHERE id=?').run(orphan);
 });
 
 // --- ответы как прежде ---
@@ -152,7 +161,6 @@ test('разговор, страницы истории, вкладки и «п�
   const keys = [...new Set(oldGroups(busy).map(group => group.thread))];
   assert.equal(keys.length, 3, 'whatsapp А (три написания), telegram А, whatsapp Б');
   for (const thread of keys) {
-    assert.deepEqual(threads.conversationOf(busy, thread), oldConversation(busy, thread), 'разговор');
     // страницы по 2 до конца
     let before = Number.MAX_SAFE_INTEGER;
     for (;;) {
@@ -178,7 +186,11 @@ test('разговор, страницы истории, вкладки и «п�
   }));
   assert.deepEqual(shown, oldGroups(busy));
   // чужая сделка с тем же собеседником — свой разговор
-  assert.equal(threads.conversationOf(neighbour, keys[0])?.id ?? null, oldConversation(neighbour, keys[0])?.id ?? null);
+  const next = await admin.get(`/deals/${neighbour}/communications?thread=${keys[0]}&limit=2`);
+  assert.deepEqual(
+    next.map(row => row.id),
+    oldConversation(neighbour, keys[0]) ? oldPage(neighbour, keys[0], Number.MAX_SAFE_INTEGER, 2) : [],
+  );
   // «прочитано» отмечает те же строки
   for (const thread of keys) {
     const expected = oldUnseen(busy, thread);
@@ -207,50 +219,53 @@ test('строка ленты: thread — conv_key; у строки удалён
 // --- план на занятой сделке ---
 
 test('тихий разговор в занятой сделке читает только свои строки: план после ANALYZE', async () => {
-  const { createDb } = await import('../server/db.js');
-  const chat = await import('../server/comms/chat.js');
-  const own = createDb(':memory:');
-  // только план: строки без ссылок на воронки и сотрудников
-  own.pragma('foreign_keys = OFF');
-  own.exec(`INSERT INTO pipelines (id,name) VALUES (90,'Воронка');
-    INSERT INTO stages (id,pipeline_id,name,sort_order) VALUES (90,90,'Этап',1);
-    INSERT INTO deals (id,name,stage_id) VALUES (90,'Занятая',90),(91,'Соседняя',90);
-    INSERT INTO integration_links (id,name,kind) VALUES (90,'Мостик','messaging')`);
-  const add = own.prepare(`INSERT INTO deal_communications (deal_id,kind,direction,body,source,integration_id,channel,
-    peer,conv_key,seen_at) VALUES (?,'message',?,'x','integration',90,'whatsapp',?,?,?)`);
-  own.transaction(() => {
-    for (let i = 0; i < 3000; i++) add.run(90, i % 2 ? 'incoming' : 'outgoing', '+79160000001', 'busy', 'x');
-    for (let i = 0; i < 3; i++) add.run(90, 'incoming', '+79160000002', 'quiet', null);
-    for (let i = 0; i < 500; i++) add.run(91, 'incoming', '+79160000003', 'other', 'x');
+  const [loud, side] = [deal(), deal()];
+  const add = db.prepare(`INSERT INTO deal_communications (deal_id,kind,direction,body,source,integration_id,channel,
+    peer,conv_key,seen_at) VALUES (?,'message',?,'x','integration',?,'whatsapp',?,?,?)`);
+  const put = (count, dealId, direction, peer, seen) => {
+    for (let i = 0; i < count; i++)
+      add.run(dealId, direction(i), linkA, peer, threadKey(linkA, 'whatsapp', peer), seen);
+  };
+  db.transaction(() => {
+    put(3000, loud, i => (i % 2 ? 'incoming' : 'outgoing'), '+79160000001', 'x');
+    put(3, loud, () => 'incoming', '+79160000002', null);
+    put(500, side, () => 'incoming', '+79160000003', 'x');
   })();
-  own.exec('ANALYZE');
-  const planOf = (sql, params) =>
-    own
-      .prepare('EXPLAIN QUERY PLAN ' + sql)
-      .all(Object.fromEntries([...sql.matchAll(/@(\w+)/g)].map(([, name]) => [name, params[name]])))
-      .map(row => row.detail);
-  const params = { deal: 90, key: 'quiet', before: Number.MAX_SAFE_INTEGER, limit: 51, contact: 1 };
-  for (const [sql, pattern] of [
-    [
-      threads.THREAD_PAGE_SQL,
-      /^SEARCH c USING INDEX idx_deal_communications_conv \(deal_id=\? AND conv_key=\? AND id<\?\)/,
-    ],
-    [threads.CONVERSATION_ROWS_SQL, /idx_deal_communications_conv \(deal_id=\? AND conv_key=\?\)/],
-    [threads.CONVERSATION_EXISTS_SQL, /idx_deal_communications_conv \(deal_id=\? AND conv_key=\?\)/],
-    [threads.MARK_SEEN_SQL, /idx_deal_communications_(conv \(deal_id=\? AND conv_key=\?\)|unseen \(deal_id=\?\))/],
-    [chat.CONVERSATION_GROUPS_SQL, /idx_deal_communications_conv \(deal_id=\? AND conv_key>\?\)/],
-  ]) {
-    const plan = planOf(sql, params);
-    assert.ok(
-      plan.some(line => pattern.test(line)),
-      plan.join(' | '),
-    );
-    // подключений единицы: после ANALYZE их таблицу SQLite может перебрать; переписку — нет
-    assert.ok(!plan.some(line => /^SCAN (c|deal_communications)\b|TEMP B-TREE/.test(line)), plan.join(' | '));
+  db.exec('ANALYZE');
+  const quiet = threadKey(linkA, 'whatsapp', '+79160000002');
+  // план запросов, в которых участвует переписка, при одном обращении к серверу
+  async function plans(run) {
+    const queries = await trace.during(run);
+    const found = queries.filter(sql => /\bdeal_communications\b/.test(sql)).map(sql => [sql, planOf(db, sql)]);
+    assert.ok(found.length, 'переписку не читали');
+    for (const [sql, plan] of found)
+      assert.ok(!plan.some(line => /^SCAN (c|deal_communications)\b/.test(line)), sql + '\n' + plan.join(' | '));
+    return found.flatMap(([, plan]) => plan);
   }
-  // строки страницы — только тихого разговора, в порядке номера
-  const page = own.prepare(threads.THREAD_PAGE_SQL).all(params);
+  const conv = /idx_deal_communications_conv \(deal_id=\? AND conv_key=\?/;
+  let page;
+  const first = await plans(async () => {
+    page = await admin.get(`/deals/${loud}/communications?thread=${quiet}&limit=50`);
+  });
   assert.equal(page.length, 3);
-  assert.ok(page.every(row => row.conv_key === 'quiet'));
-  own.close();
+  assert.ok(
+    page.every(row => row.thread === quiet),
+    'строки страницы — только тихого разговора',
+  );
+  assert.ok(
+    first.some(line => conv.test(line)),
+    first.join(' | '),
+  );
+  const tabs = await plans(() => admin.get(`/deals/${loud}/conversations`));
+  assert.ok(
+    tabs.some(line => /idx_deal_communications_conv \(deal_id=\? AND conv_key>\?/.test(line)),
+    tabs.join(' | '),
+  );
+  const seen = await plans(async () => {
+    assert.equal((await admin.post(`/deals/${loud}/conversations/${quiet}/seen`, {})).seen, 3);
+  });
+  assert.ok(
+    seen.some(line => conv.test(line) || /idx_deal_communications_unseen \(deal_id=\?/.test(line)),
+    seen.join(' | '),
+  );
 });

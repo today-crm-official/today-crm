@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { daySummary, dueTasks, summaryText } from '../src/reminder-schedule.js';
+import { daySummary, dueTasks, summaryText } from '../src/reminder-schedule.ts';
 
 // Напоминания: только свои открытые задачи со временем, срок — за последние 15 минут; сводка на день.
 const now = new Date(2026, 10, 23, 9, 30);

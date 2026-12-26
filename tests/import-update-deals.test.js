@@ -2,8 +2,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { setupImport } from './import-helpers.mjs';
+import { scansOf, sqlTrace } from './sql-trace.mjs';
 
-const t = await setupImport('import-update-deals');
+const trace = sqlTrace();
+const t = await setupImport('import-update-deals', trace.env);
+trace.take();
 const { db, run, count, field, pipeline, adminId, newRole, newUser } = t;
 const tg = field('contact', 'tg');
 const bday = field('contact', 'день рождения', 'date');
@@ -24,6 +27,7 @@ const mkDeal = (name, pid, stageName, { contact = null, owner = adminId } = {}) 
   return id;
 };
 const IMPORT = [
+  'api.mcp',
   'deals.import',
   'contacts.import',
   'deals.edit',
@@ -63,11 +67,11 @@ const ROWS = [
 ];
 const noProblems = r => assert.deepEqual(r.problems, [], JSON.stringify(r.problems));
 
-test('пример из README: перевод на этап, тег, телефон в пустое поле контакта', () => {
-  const plan = run('update_deals', SETTINGS, ROWS);
+test('пример из README: перевод на этап, тег, телефон в пустое поле контакта', async () => {
+  const plan = await run('update_deals', SETTINGS, ROWS);
   noProblems(plan);
   assert.equal(db.prepare("SELECT COUNT(*) FROM stages WHERE name='нашли тг'").pluck().get(), 0, 'план не пишет');
-  const r = run('update_deals', SETTINGS, ROWS, { apply: true });
+  const r = await run('update_deals', SETTINGS, ROWS, { apply: true });
   noProblems(r);
   assert.equal(r.committed, true);
   assert.deepEqual(r.summary['этапы созданы'], [
@@ -109,9 +113,9 @@ test('пример из README: перевод на этап, тег, телеф
   assert.ok(tg);
 });
 
-test('повтор: «уже на этапе», тег не дублируется, поля «уже было»', () => {
+test('повтор: «уже на этапе», тег не дублируется, поля «уже было»', async () => {
   const before = ['deals', 'activity', 'entity_activity', 'stages'].map(count);
-  const r = run('update_deals', SETTINGS, ROWS, { apply: true });
+  const r = await run('update_deals', SETTINGS, ROWS, { apply: true });
   noProblems(r);
   assert.equal(r.summary.переведено, 0);
   assert.equal(r.summary['уже на этапе'], 3);
@@ -128,18 +132,18 @@ test('deal_id чужой воронки менеджера: ошибка как 
   await t.setPipelines(m.id, [P1]);
   const settings = { find: { deal_id: 'Н', pipelines: ['Партнёры'] }, stage: 'Пишем' };
   const foreign = mkDeal('Чужая в Мероприятии', P2, 'найти тг');
-  const a = run('update_deals', settings, [{ Н: String(foreign) }], { user: m.id });
-  const b = run('update_deals', settings, [{ Н: '999999' }], { user: m.id });
+  const a = await run('update_deals', settings, [{ Н: String(foreign) }], { user: m.id });
+  const b = await run('update_deals', settings, [{ Н: '999999' }], { user: m.id });
   assert.equal(a.blocked && b.blocked, true);
   assert.equal(a.problems[0].text.replace(String(foreign), '#'), b.problems[0].text.replace('999999', '#'));
   // воронка из настроек, невидимая менеджеру — как несуществующая
-  const c = run(
+  const c = await run(
     'update_deals',
     { ...settings, find: { deal_id: 'Н', pipelines: ['Мероприятие'] } },
     [{ Н: String(foreign) }],
     { user: m.id },
   );
-  const e = run(
+  const e = await run(
     'update_deals',
     { ...settings, find: { deal_id: 'Н', pipelines: ['Нет такой'] } },
     [{ Н: String(foreign) }],
@@ -150,14 +154,14 @@ test('deal_id чужой воронки менеджера: ошибка как 
   assert.equal(db.prepare('SELECT stage_id FROM deals WHERE id=?').pluck().get(foreign), stage(P2, 'найти тг'));
   // чужая сделка в видимой воронке, но не своя: тот же ответ
   const others = mkDeal('Чужая в Партнёрах', P1, 'найти тг', { owner: adminId });
-  const f = run('update_deals', settings, [{ Н: String(others) }], { user: m.id });
+  const f = await run('update_deals', settings, [{ Н: String(others) }], { user: m.id });
   assert.equal(f.problems[0].text.replace(String(others), '#'), b.problems[0].text.replace('999999', '#'));
 });
 
-test('check_name не подошёл — план blocked, база не тронута', () => {
+test('check_name не подошёл — план blocked, база не тронута', async () => {
   const x = mkDeal('Совсем Другой Человек', P1, 'найти тг');
   const before = ['activity', 'deal_stage_history'].map(count);
-  const r = run(
+  const r = await run(
     'update_deals',
     { find: { deal_id: 'Н', pipelines: ['Партнёры'] }, check_name: 'Имя', stage: 'Пишем' },
     [{ Н: String(x), Имя: 'Анна Петрова' }],
@@ -171,16 +175,18 @@ test('check_name не подошёл — план blocked, база не тро�
 });
 
 test('нет deals.edit — ошибка плана; нет contacts.edit — перевод идёт, контакт не дописывается и в плане сказано', async () => {
-  const noEdit = await newUser((await newRole({ rights: ['deals.import', 'contacts.edit'] })).id);
+  const noEdit = await newUser((await newRole({ rights: ['api.mcp', 'deals.import', 'contacts.edit'] })).id);
   const own = mkDeal('Моя сделка без права', P1, 'найти тг', { owner: noEdit.id });
   const settings = { find: { deal_id: 'Н', pipelines: ['Партнёры'] }, stage: 'Пишем' };
-  const a = run('update_deals', settings, [{ Н: String(own) }], { user: noEdit.id, apply: true });
+  const a = await run('update_deals', settings, [{ Н: String(own) }], { user: noEdit.id, apply: true });
   assert.equal(a.blocked, true);
   assert.match(a.problems[0].text, /Нет права редактировать сделки/);
-  const m = await newUser((await newRole({ rights: ['deals.import', 'deals.edit', 'see.contact_details'] })).id);
+  const m = await newUser(
+    (await newRole({ rights: ['api.mcp', 'deals.import', 'deals.edit', 'see.contact_details'] })).id,
+  );
   const ct = mkContact('Пётр Свой', '', m.id);
   const mine = mkDeal('Моя сделка Пётр', P1, 'найти тг', { owner: m.id, contact: ct });
-  const b = run(
+  const b = await run(
     'update_deals',
     { ...settings, contact: { fill: { phone: 'Т' } } },
     [{ Н: String(mine), Т: '9031112233' }],
@@ -192,23 +198,23 @@ test('нет deals.edit — ошибка плана; нет contacts.edit — п
   assert.ok(b.warnings.some(w => /нет права редактировать контакты/.test(w)));
 });
 
-test('закрытые сделки пропущены; skip_closed=false — тронуты', () => {
+test('закрытые сделки пропущены; skip_closed=false — тронуты', async () => {
   const settings = { find: { deal_name: 'Н', pipelines: ['Партнёры'] }, add_tags: ['закр'] };
   const rows = [{ Н: 'Закрытая — Пётр Старый' }];
-  const a = run('update_deals', settings, rows, { apply: true });
+  const a = await run('update_deals', settings, rows, { apply: true });
   noProblems(a);
   assert.equal(a.summary['закрытые пропущены'], 1);
   assert.equal(a.summary['тег поставлен'], 0);
-  const b = run('update_deals', { ...settings, skip_closed: false }, rows, { apply: true });
+  const b = await run('update_deals', { ...settings, skip_closed: false }, rows, { apply: true });
   assert.equal(b.summary['тег поставлен'], 1);
   assert.equal(db.prepare('SELECT tags FROM deals WHERE id=?').pluck().get(closed), 'закр');
 });
 
-test('поиск по телефону находит сделки контакта в двух воронках', () => {
+test('поиск по телефону находит сделки контакта в двух воронках', async () => {
   const p = mkContact('Телефонный Контакт', '+7 (905) 000-11-22');
   const x1 = mkDeal('Т1', P1, 'найти тг', { contact: p });
   const x2 = mkDeal('Т2', P2, 'найти тг', { contact: p });
-  const r = run(
+  const r = await run(
     'update_deals',
     { find: { contact_phone: 'Тел', pipelines: ['Партнёры', 'Мероприятие'] }, add_tags: ['тел'] },
     [{ Тел: '8 905 000 11 22' }, { Тел: '8 999 000 00 00' }],
@@ -224,7 +230,7 @@ test('менеджер «только свои» не находит чужие 
   const m = await newUser((await newRole({ rights: IMPORT })).id);
   const foreignContact = mkContact('Чужая Анна', '+7 (905) 777-88-99');
   const foreignDeal = mkDeal('Чужая сделка', P1, 'найти тг', { contact: foreignContact });
-  const r = run(
+  const r = await run(
     'update_deals',
     { find: { contact_phone: 'Тел', pipelines: ['Партнёры'] }, add_tags: ['х'] },
     [{ Тел: '9057778899' }],
@@ -236,35 +242,31 @@ test('менеджер «только свои» не находит чужие 
   assert.equal(db.prepare('SELECT tags FROM deals WHERE id=?').pluck().get(foreignDeal), '');
 });
 
-test('видимость сделок пачки: запрос по номерам идёт по первичному ключу при ролях «свои», «отдел», «назначенные воронки»', async () => {
-  const { dealSqlFor } = await import('../server/access/policy.js');
-  const mk = (deals, pipes) => ({
-    me: 1,
-    deals,
-    team: '[1,2]',
-    pipes,
-    base: false,
-    see: {},
-    hiddenFields: [],
-    guest: false,
-  });
-  for (const vis of [mk('own', null), mk('group', null), mk('own', '[1,2]'), mk('all', '[1]')]) {
-    const { sql, params } = dealSqlFor(vis, 'd');
-    const plan = db
-      .prepare(`EXPLAIN QUERY PLAN SELECT d.id FROM json_each(@ids) j CROSS JOIN deals d ON d.id=j.value WHERE ${sql}`)
-      .all({ ...params, ids: '[]' })
-      .map(r => r.detail)
-      .join(' | ');
-    assert.match(plan, /SEARCH d USING (INTEGER )?PRIMARY KEY/, plan);
-    assert.doesNotMatch(plan, /SCAN d\b/, plan);
+test('видимость сделок пачки: растущие таблицы не перебираются при ролях «все», «свои», «отдел», «назначенные воронки»', async () => {
+  const d = mkDeal('Для плана запроса', P1, 'найти тг');
+  const settings = { find: { deal_id: 'Н', pipelines: ['Партнёры'] }, add_tags: ['план'] };
+  for (const [deal_scope, pipeline_scope] of [
+    ['all', 'assigned'],
+    ['own', 'all'],
+    ['group', 'all'],
+    ['own', 'assigned'],
+  ]) {
+    const m = await newUser((await newRole({ rights: IMPORT, deal_scope, pipeline_scope })).id);
+    t.setGroup(m.id, t.newGroup());
+    if (pipeline_scope === 'assigned') await t.setPipelines(m.id, [P1]);
+    await run('update_deals', settings, [{ Н: String(d) }], { user: m.id });
   }
+  const queries = trace.queries();
+  trace.close();
+  assert.ok(queries.some(sql => sql.includes('deals')));
+  assert.deepEqual(scansOf(db, queries), []);
 });
 
 test('контакт из корзины не дописывается; без deals.edit контакт второй сделки строки не переносится (правка 13)', async () => {
   const trashed = mkContact('Удалённый Контакт');
   db.prepare('UPDATE contacts SET deleted_at=CURRENT_TIMESTAMP WHERE id=?').run(trashed);
   const dd = mkDeal('Сделка с контактом из корзины', P1, 'найти тг', { contact: trashed });
-  const r = run(
+  const r = await run(
     'update_deals',
     { find: { deal_id: 'Н', pipelines: ['Партнёры'] }, contact: { fill: { phone: 'Т' } } },
     [{ Н: String(dd), Т: '9071112233' }],
@@ -277,11 +279,13 @@ test('контакт из корзины не дописывается; без d
     'контакт из корзины не тронут',
   );
   // роль без deals.edit: контакт первой сделки строки второй не привязывается
-  const m = await newUser((await newRole({ rights: ['deals.import', 'contacts.edit', 'see.contact_details'] })).id);
+  const m = await newUser(
+    (await newRole({ rights: ['api.mcp', 'deals.import', 'contacts.edit', 'see.contact_details'] })).id,
+  );
   const c = mkContact('Контакт Первой', '', m.id);
   const d1 = mkDeal('Первая со своим', P1, 'найти тг', { contact: c, owner: m.id });
   const d2 = mkDeal('Вторая без контакта', P1, 'найти тг', { owner: m.id });
-  const x = run(
+  const x = await run(
     'update_deals',
     { find: { deal_id: ['А', 'Б'], pipelines: ['Партнёры'] }, contact: { fill: { phone: 'Т' } } },
     [{ А: String(d1), Б: String(d2), Т: '9081112233' }],
@@ -301,14 +305,14 @@ test('контакт из корзины не дописывается; без d
   );
 });
 
-test('этап «отказ» как цель: нужна lost_reason, без неё — план остановлен (правка 17)', () => {
+test('этап «отказ» как цель: нужна lost_reason, без неё — план остановлен (правка 17)', async () => {
   const d = mkDeal('Кандидат на отказ', P1, 'найти тг');
   const rows = [{ Н: String(d) }];
   const base = { find: { deal_id: 'Н', pipelines: ['Партнёры'] }, stage: 'Закрыто и не реализовано' };
-  const stopped = run('update_deals', base, rows);
+  const stopped = await run('update_deals', base, rows);
   assert.equal(stopped.blocked, true);
   assert.match(stopped.problems[0].text, /lost_reason/);
-  const ok = run('update_deals', { ...base, lost_reason: 'Дорого' }, rows, { apply: true });
+  const ok = await run('update_deals', { ...base, lost_reason: 'Дорого' }, rows, { apply: true });
   noProblems(ok);
   assert.equal(db.prepare('SELECT loss_reason FROM deals WHERE id=?').pluck().get(d), 'Дорого');
   assert.equal(
@@ -317,10 +321,10 @@ test('этап «отказ» как цель: нужна lost_reason, без н
   );
 });
 
-test('create_name пустой или «-»: контакт не создаётся, предупреждение со строками (правка 18)', () => {
+test('create_name пустой или «-»: контакт не создаётся, предупреждение со строками (правка 18)', async () => {
   const d = mkDeal('Без контакта 18', P1, 'найти тг');
   const before = count('contacts');
-  const r = run(
+  const r = await run(
     'update_deals',
     { find: { deal_id: 'Н', pipelines: ['Партнёры'] }, contact: { create_name: 'Имя' } },
     [{ Н: String(d), Имя: '-' }],
@@ -331,14 +335,16 @@ test('create_name пустой или «-»: контакт не создаёт�
   assert.ok(r.warnings.some(w => /имя пустое \(строки 1\)/.test(w)));
 });
 
-test('теги: переполнение 1000 знаков — проблема строки; календарная дата контакта (правки 16 и 19)', () => {
+test('теги: переполнение 1000 знаков — проблема строки; календарная дата контакта (правки 16 и 19)', async () => {
   const d = mkDeal('Теги 19', P1, 'найти тг');
   const big = Array.from({ length: 50 }, (_, i) => 'тег' + 'я'.repeat(30) + i);
-  const r = run('update_deals', { find: { deal_id: 'Н', pipelines: ['Партнёры'] }, add_tags: big }, [{ Н: String(d) }]);
+  const r = await run('update_deals', { find: { deal_id: 'Н', pipelines: ['Партнёры'] }, add_tags: big }, [
+    { Н: String(d) },
+  ]);
   assert.equal(r.blocked, true);
   assert.equal(r.problems[0].row, 1);
   assert.match(r.problems[0].text, /1000 знаков/);
-  const bad = run(
+  const bad = await run(
     'update_deals',
     { find: { deal_id: 'Н', pipelines: ['Партнёры'] }, contact: { fill: { 'field:день рождения': 'ДР' } } },
     [{ Н: String(d1), ДР: '31.04.2026' }],

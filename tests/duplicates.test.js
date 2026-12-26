@@ -1,40 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { legacyDuplicates } from './dup-legacy.mjs';
-import { companyKey, emailKeys, groupDuplicates, personKey, phoneKeys, siteKey } from '../server/duplicates.js';
 import { cookieClient, openServer } from './api-harness.mjs';
-
-test('ключи дублей: телефоны в любом написании, почта, название без формы и кавычек', () => {
-  assert.deepEqual(phoneKeys('8 (900) 123-45-67, +7 900 765 43 21; 900 111 22 33'), [
-    '79001234567',
-    '79007654321',
-    '79001112233',
-  ]);
-  assert.deepEqual(emailKeys(' Ivan@Example.RU, нет почты'), ['ivan@example.ru']);
-  assert.equal(companyKey('ООО «Ромашка»'), 'ромашка');
-  assert.equal(companyKey('"Ромашка", ооо'), 'ромашка');
-  assert.equal(companyKey('ЗАО Ёлка'), companyKey('елка'));
-  assert.equal(personKey('Петров Иван'), personKey('иван  петров'));
-  assert.equal(siteKey('https://www.Romashka.ru/contacts'), 'romashka.ru');
-  const rows = [
-    { id: 1, name: 'ООО «Ромашка»', phone: '', email: '' },
-    { id: 2, name: 'Ромашка', phone: '', email: '' },
-    { id: 3, name: 'Лютик', phone: '+7 900 000-00-01', email: '' },
-    { id: 4, name: 'Лютик и партнёры', phone: '89000000001', email: '' },
-    { id: 5, name: 'Другая', phone: '', email: '' },
-  ];
-  assert.deepEqual(
-    groupDuplicates('company', rows).map(group => group.ids),
-    [
-      [3, 4],
-      [1, 2],
-    ],
-  );
-  assert.deepEqual(
-    groupDuplicates('company', rows, new Map(), new Set(['3:4'])).map(group => group.ids),
-    [[1, 2]],
-  );
-});
 
 // Слияние: всё связанное переезжает к главной записи, отмена возвращает как было.
 test('слияние контактов переносит сделки, задачи, примечания; «Отменить» и откат из истории', async () => {

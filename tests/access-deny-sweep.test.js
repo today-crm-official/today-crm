@@ -16,26 +16,21 @@
 // отказом маршрута, списки без прав — пустые, строки в таблицах не меняются.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import * as helpers from './access-helpers.mjs';
+import { openServer } from './api-harness.mjs';
+import { declaredRoutes, mcpCatalog } from './crm-kit.mjs';
 
-const dir = mkdtempSync(join(tmpdir(), 'today-crm-sweep-'));
-process.env.DATABASE_PATH = join(dir, 'crm.db');
-process.env.UPLOAD_DIR = join(dir, 'uploads');
-process.env.NODE_ENV = 'test';
-const { app, db } = await import('../server/index.js');
-const { declaredRoutes } = await import('../server/access/route-access.js');
-const { TOOLS } = await import('../server/mcp/tools.js');
-const { bindToolRights } = await import('../server/routes/mcp.js');
-const helpers = await import('./access-helpers.mjs');
+const { db, base: apiBase, close } = await openServer('sweep');
+const base = apiBase.replace(/\/api$/, '');
+const CATALOG = mcpCatalog();
+const TOOLS = CATALOG.map(tool => ({ ...tool, name: tool.schema.name }));
 
 const DENIED = { error: 'Нет прав на это действие' };
 
 // таблицы, которые обработчик мог бы изменить; сессии и поисковый индекс шумят сами по себе
 const countRows = () => helpers.countRows(db);
 
-let server, base, ownerCookie;
+let ownerCookie;
 // who: кука сессии (строка) или { bearer } — личный ключ
 const call = async (who, method, path) => {
   const auth = !who ? {} : typeof who === 'string' ? { Cookie: who } : { Authorization: `Bearer ${who.bearer}` };
@@ -80,15 +75,16 @@ async function member(name, email, rights) {
   const user = await post(ownerCookie, '/api/users', { name, email, password: 'member-password', role_id: roleId });
   return { user, cookie: await loginAs(email, 'member-password') };
 }
-const url = path => path.replace(/\{\*[^}]*\}/g, '1').replace(/:[A-Za-z_]\w*/g, '1');
+const url = path =>
+  path
+    .replace(':kind.csv', 'contacts.csv')
+    .replace(/\{\*[^}]*\}/g, '1')
+    .replace(/:[A-Za-z_]\w*/g, '1');
 // сделка № 1 видна проверяемому (он её ответственный): иначе вместо 403 ответило бы 404 «не найдена»,
 // невидимая сделка и несуществующая отвечают одинаково (это решение плана)
 const ownDealOne = userId => db.prepare('UPDATE deals SET owner_id=? WHERE id=1').run(userId);
 
 before(async () => {
-  server = app.listen(0, '127.0.0.1');
-  await new Promise(resolve => server.once('listening', resolve));
-  base = `http://127.0.0.1:${server.address().port}`;
   // владельца заводим через API
   const setup = await fetch(base + '/api/setup', {
     method: 'POST',
@@ -99,17 +95,14 @@ before(async () => {
   const stage = db.prepare('SELECT id FROM stages ORDER BY id LIMIT 1').get().id;
   db.prepare('INSERT INTO deals (id,name,stage_id) VALUES (1,?,?)').run('Сделка', stage);
 });
-after(() => {
-  server?.close();
-  rmSync(dir, { recursive: true, force: true });
-});
+after(close);
 
 test('без права каждый маршрут отвечает 403 до обработчика', async () => {
   // роль «Пустая»: ни одного права
   const { user, cookie } = await member('Пустая', 'empty@example.test', []);
   ownDealOne(user.id);
 
-  const routes = declaredRoutes(app);
+  const routes = declaredRoutes();
   const before = countRows();
   for (const t of [
     'activity',
@@ -162,17 +155,6 @@ test('без права каждый маршрут отвечает 403 до о
 });
 
 const BROWSER_ONLY = { error: 'Это действие — только из браузера' };
-// правило ключа маршрута API v4 / v1 (keyRule — второй обработчик маршрута)
-const keyRuleOf = (method, path) => {
-  const layer = app.router.stack.find(
-    l =>
-      l.route &&
-      // app.all (/api/mcp) в Express 5 ставит каждый метод отдельно: ищем по GET
-      l.route.methods[method === 'ALL' ? 'get' : method.toLowerCase()] &&
-      (Array.isArray(l.route.path) ? l.route.path.includes(path) : l.route.path === path),
-  );
-  return layer?.route.stack[1]?.handle?.keyRule ?? null;
-};
 
 test('по ключу: без права каждый маршрут отвечает 403', async () => {
   // роль «Пустая» плюс api.personal: ключ работает, других прав нет
@@ -183,7 +165,7 @@ test('по ключу: без права каждый маршрут отвеч�
   const key = { bearer: made.token };
   assert.equal((await call(key, 'GET', '/api/me')).body.id, user.id, 'ключ входит как его владелец');
 
-  const routes = declaredRoutes(app);
+  const routes = declaredRoutes();
   // право маршрута ключу дано (needAny с api.personal — свои ключи): такой маршрут отвечает по своим правилам
   const granted = access => access.codes.some(code => code === 'api.personal');
   const before = countRows();
@@ -192,7 +174,7 @@ test('по ключу: без права каждый маршрут отвеч�
   let checked = 0,
     keyChecked = 0;
   const keyRoutes = [];
-  for (const { method, path, access } of routes) {
+  for (const { method, path, access, keyRights } of routes) {
     const verb = method === 'ALL' ? 'GET' : method;
     const label = `${method} ${path} (${access.type})`;
     if (access.type === 'need' || access.type === 'any') {
@@ -207,12 +189,11 @@ test('по ключу: без права каждый маршрут отвеч�
         bad.push(`${label}: ${r.status} ${JSON.stringify(r.body).slice(0, 80)}`);
     } else if (access.type === 'key') {
       // API v4 и v1: правило ключа маршрута (keyRule — второй обработчик) с правами сверх входа — 403 до обработчика
-      const rule = keyRuleOf(method, path);
-      if (!rule?.rights.length) continue;
+      if (!keyRights.length) continue;
       keyChecked++;
       keyRoutes.push(`${method} ${path}`);
       const r = await call(key, verb, url(path));
-      if (r.status !== 403) bad.push(`${label} [${rule.rights}]: ${r.status} ${JSON.stringify(r.body).slice(0, 80)}`);
+      if (r.status !== 403) bad.push(`${label} [${keyRights}]: ${r.status} ${JSON.stringify(r.body).slice(0, 80)}`);
     }
   }
   assert.deepEqual(bad, [], 'маршруты, не отказавшие ключу без права');
@@ -318,7 +299,15 @@ test('MCP: роль без прав — каждый инструмент с п�
 
   // таблица аргументов покрывает ровно TOOLS: новый инструмент без строки роняет тест
   assert.deepEqual(Object.keys(DENY_ARGS).sort(), TOOLS.map(t => t.name).sort(), 'DENY_ARGS расходится с TOOLS');
-  const rights = bindToolRights(app, TOOLS);
+  // права инструмента — права его маршрутов из снимка объявлений, без лишних и пропущенных
+  const routes = new Map(declaredRoutes().map(r => [`${r.method} ${r.path}`, r.keyRights ?? r.access.codes]));
+  for (const tool of TOOLS)
+    assert.deepEqual(
+      [...tool.rights].sort(),
+      [...new Set(tool.routes.flatMap(route => routes.get(route) ?? [`нет маршрута ${route}`]))].sort(),
+      tool.name,
+    );
+  const rights = new Map(TOOLS.map(tool => [tool.name, tool]));
   const free = TOOLS.filter(t => rights.get(t.name).rights.length === 0).map(t => t.name);
   const guarded = TOOLS.filter(t => rights.get(t.name).rights.length > 0);
   assert.ok(guarded.length >= 10, `инструментов с правом: ${guarded.length}`);

@@ -1,6 +1,6 @@
 // Сторож записи гостя: гость ничего не меняет в данных CRM.
 // 1. Каждый маршрут записи с объявленным правом (need / needAny, метод не GET) отвечает гостю 403 «Нет прав на это
-//    действие» до обработчика: у гостевой роли нет прав на запись (каталог, catalog.js: guest), даже со всеми
+//    действие» до обработчика: у гостевой роли нет прав на запись (каталог прав), даже со всеми
 //    разрешёнными гостю правами. Номера в адресах — записи его воронки (видимые), чтобы ответ не был 404.
 // 2. Запись через signedIn — только личное (GUEST_SIGNED_WRITES): язык, тема, скин, пароль, выход, присутствие, свои
 //    отчёты, настройки отчётов «для себя», избранные воронки. Остальные signedIn-маршруты с записью (GUEST_SIGNED_DENIED)
@@ -11,13 +11,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { startServer } from './access-helpers.mjs';
 import { randomBytes } from 'node:crypto';
-import { ALL_RIGHTS, guestAllowed } from '../server/access/catalog.js';
+import { ALL_RIGHTS, declaredRoutes, guestAllowed } from './crm-kit.mjs';
 
-process.env.TODAY_CRM_GUESTS = '1';
-const t = await startServer('access-guest-writes');
+const t = await startServer('access-guest-writes', { TODAY_CRM_GUESTS: '1' });
 const { db, call, owner, newRole } = t;
-const { app } = await import('../server/index.js');
-const { declaredRoutes } = await import('../server/access/route-access.js');
 
 const DENIED = { error: 'Нет прав на это действие' };
 // пустой сохранённый фильтр сделок (форма validDealFilter)
@@ -133,7 +130,7 @@ const fill = path =>
     .replace(/\{\*[^}]*\}/g, '1')
     .replace(/:([A-Za-z_]\w*)/g, (_m, name) => String(name === 'token' ? 'a'.repeat(32) : idFor(path)))
     .replace(/^\/api/, '');
-const writes = declaredRoutes(app).filter(r => r.method !== 'GET' && r.method !== 'HEAD');
+const writes = declaredRoutes().filter(r => r.method !== 'GET' && r.method !== 'HEAD');
 const key = r => `${r.method} ${r.path}`;
 
 test('гость: все маршруты записи с правом — 403, обработчик не вызван', async () => {

@@ -2,27 +2,7 @@
 // защита от дублей по всем трём, скрытие без see.contact_details, поиск, API v4 и CSV.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { appendEmails } from '../server/duplicates.js';
 import { startApi, uniqueToken } from './api-harness.mjs';
-
-test('appendEmails: новые почты идут в пустые поля, совпавшие в любом регистре не повторяются', () => {
-  assert.deepEqual(appendEmails({ email: 'a@x.ru', email2: '', email3: '' }, ['b@x.ru', 'A@x.ru']), {
-    email: 'a@x.ru',
-    email2: 'b@x.ru',
-    email3: '',
-  });
-  assert.deepEqual(appendEmails({ email: '', email2: '', email3: '' }, ['a@x.ru', 'b@x.ru', 'c@x.ru']), {
-    email: 'a@x.ru',
-    email2: 'b@x.ru',
-    email3: 'c@x.ru',
-  });
-});
-
-test('appendEmails: четвёртая и следующие почты идут через запятую в «Почту 3»', () => {
-  const out = appendEmails({ email: 'a@x.ru', email2: 'b@x.ru', email3: 'c@x.ru' }, ['d@x.ru', 'e@x.ru']);
-  assert.equal(out.email3, 'c@x.ru, d@x.ru, e@x.ru');
-  assert.equal(appendEmails(out, ['E@x.ru', 'c@x.ru']).email3, 'c@x.ru, d@x.ru, e@x.ru');
-});
 
 const api = await startApi('contact-emails');
 const { admin, db } = api;

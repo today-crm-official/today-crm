@@ -1,21 +1,7 @@
-// Права: команда подключения MCP на экране «Ключи API и MCP»
+// Строка подключения MCP на экране «Ключи API и MCP»
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mcpCommand, MCP_FILE } from '../src/mcp-howto.js';
-
-test('команда подключения', () => {
-  assert.equal(MCP_FILE, '/mcp/today-crm.py');
-  assert.equal(
-    mcpCommand('https://crm.example', 'tcrm_x'),
-    'claude mcp add -s user today-crm -e TODAY_CRM_URL=https://crm.example -e TODAY_CRM_TOKEN=tcrm_x -- python3 ~/today-crm.py',
-  );
-  assert.equal(
-    mcpCommand('https://crm.example', null),
-    'claude mcp add -s user today-crm -e TODAY_CRM_URL=https://crm.example -e TODAY_CRM_TOKEN=<ключ> -- python3 ~/today-crm.py',
-  );
-});
-
-import { agentLine, autoKeyName, crmBase, mcpUrl } from '../src/mcp-howto.js';
+import { agentLine, autoKeyName, crmBase, mcpUrl } from '../src/mcp-howto.ts';
 
 test('строка для любого агента', () => {
   assert.equal(mcpUrl('https://crm.example.ru'), 'https://crm.example.ru/api/mcp');
@@ -43,7 +29,7 @@ test('автоимя ключа: дата местная, занятое пол�
 // финальная проверка: строка подключения на языке интерфейса — агенту сотрудника из en и sr приходит его язык;
 // русская строка прежняя, адрес и ключ подставляются как есть
 test('строка для агента переводится: en и sr', async () => {
-  const { setLang, loadLang } = await import('../src/i18n.js');
+  const { setLang, loadLang } = await import('../src/i18n.ts');
   const url = 'https://crm.example.ru/api/mcp';
   try {
     setLang('en', { reload: false });

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseDateText, parseTimeText, dateText } from '../src/due-input.js';
+import { parseDateText, parseTimeText, dateText } from '../src/due-input.ts';
 
 const now = new Date(2026, 10, 24, 0, 30);
 
@@ -40,7 +40,7 @@ test('дата для поля ввода', () => {
 });
 
 test('срок из окна → поля задачи и обратно', async () => {
-  const { dueFromPick, pickFromDue } = await import('../src/due-input.js');
+  const { dueFromPick, pickFromDue } = await import('../src/due-input.ts');
   const timed = dueFromPick({ date: '2026-11-26', time: '10:30' }, 45);
   assert.equal(timed.all_day, false);
   assert.equal(timed.duration_minutes, 45);

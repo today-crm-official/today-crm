@@ -8,14 +8,17 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
 import { startServer } from './access-helpers.mjs';
-import { accessUntilOf, accessText } from '../server/access/guest-access.js';
-import { isGuest, guestKindChange, mayInviteGuest, visibilityOf } from '../server/access/policy.js';
+import { createDb, Database } from './crm-kit.mjs';
 
-const t = await startServer('access-stage4');
-const { db, call, login, owner, newRole, newUser } = t;
-// после запуска сервера: core.js открывает базу по DATABASE_PATH из startServer
-const { loginFailures } = await import('../server/core.js');
+const t = await startServer('access-stage4', { TODAY_CRM_GUESTS: '1', TRUST_PROXY: '1' });
+const { db, login, owner, newRole, newUser } = t;
+// неудачные попытки по приглашениям сервер считает по адресу посетителя: новый адрес — счёт с нуля
+let visitor = 1;
+const freshAddress = () => (visitor += 1);
+const address = () => ({ 'X-Forwarded-For': `10.0.0.${visitor}` });
+const call = (cookie, method, path, body) => t.call(cookie, method, path, body, address());
 
+const DAY_MONTH = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'long', timeZone: 'Europe/Moscow' });
 const BY_INVITE = { error: 'Гостя приглашают по ссылке' };
 const KIND_CHANGE = { error: 'Гостя нельзя перевести в сотрудники и обратно' };
 const ONLY_GUEST = { error: 'Срок доступа задаётся только гостю' };
@@ -142,36 +145,6 @@ test('срок только у гостя: у сотрудника и админ
 });
 
 test('срок гостя: 14 дней, до даты, без срока; дата в прошлом — 400 «Проверьте срок доступа»', async () => {
-  // разбор срока
-  const now = Date.parse('2026-12-03T12:00:00Z') / 1000;
-  assert.equal(accessUntilOf({ days: 14 }, now), now + 14 * 86400);
-  for (const days of [7, 30, 90]) assert.equal(accessUntilOf({ days }, now), now + days * 86400);
-  assert.equal(accessUntilOf({ until: '2026-12-15' }, now), Date.parse('2026-12-15T20:59:59Z') / 1000);
-  assert.equal(accessUntilOf({ until: '2026-12-04' }, now), Date.parse('2026-12-04T20:59:59Z') / 1000, 'завтра');
-  assert.equal(accessUntilOf({ forever: true }, now), null);
-  for (const bad of [
-    { days: 15 },
-    { days: '14' },
-    { days: 0 },
-    { until: '2026-12-03' },
-    { until: '2026-12-02' },
-    { until: '2026-02-30' },
-    { until: '15.12.2026' },
-    { until: 20261215 },
-    { forever: false },
-    { days: 14, forever: true },
-    {},
-    [],
-    null,
-    '14',
-  ])
-    assert.equal(accessUntilOf(bad, now), undefined, JSON.stringify(bad));
-  // сегодня по Москве уже 4-е, хотя по UTC ещё 3-е: «до 4-го» — сегодня, ошибка
-  const lateNight = Date.parse('2026-12-03T22:00:00Z') / 1000;
-  assert.equal(accessUntilOf({ until: '2026-12-04' }, lateNight), undefined);
-  assert.equal(accessText(Date.parse('2026-12-15T20:59:59Z') / 1000), 'до 15 декабря');
-  assert.equal(accessText(null), 'без срока');
-
   // запись сроком через API
   const guest = await asGuest();
   const before = nowSec();
@@ -252,34 +225,11 @@ test('журнал: смена срока гостя — строка в ист�
   // тот же срок ещё раз — без новой строки
   assert.equal((await call(owner, 'PATCH', `/users/${guest.id}`, { access_until: { forever: true } })).status, 200);
   const history = (await call(owner, 'GET', `/access-history?type=user&id=${guest.id}`)).body.map(row => row.text);
-  assert.deepEqual(history.slice(0, 2), ['доступ: без срока', `доступ: ${accessText(until)}`]);
+  assert.deepEqual(history.slice(0, 2), ['доступ: без срока', `доступ: до ${DAY_MONTH.format(until * 1000)}`]);
   assert.match(history[1], /^доступ: до \d{1,2} [а-я]+$/);
 });
 
-test('политика: isGuest, guestKindChange, mayInviteGuest', async () => {
-  const guest = await asGuest();
-  assert.equal(isGuest({ user: { id: guest.id } }), true);
-  assert.equal(isGuest({ user: { id: ownerId } }), false);
-  assert.equal(isGuest(null), false);
-  // видимость гостя несёт признак гостя: present убирает по нему почты сотрудников
-  assert.equal(visibilityOf({ user: { id: guest.id } }).guest, true);
-  assert.equal(visibilityOf({ user: { id: ownerId } }).guest, false);
-
-  const role = kind => ({ kind });
-  assert.equal(guestKindChange(role('staff'), role('guest')), true);
-  assert.equal(guestKindChange(role('guest'), role('owner')), true);
-  assert.equal(guestKindChange(role('guest'), role('guest')), false);
-  assert.equal(guestKindChange(role('staff'), role('owner')), false);
-
-  const guestRow = db.prepare('SELECT * FROM roles WHERE id=?').get(guestRole.id);
-  const staffRow = db.prepare('SELECT * FROM roles WHERE id=?').get(staffRole.id);
-  const admin = { user: { id: ownerId } };
-  assert.equal(mayInviteGuest(admin, guestRow, [pipeA.id, pipeB.id]), true);
-  assert.equal(mayInviteGuest(admin, guestRow, []), false, 'без воронок');
-  assert.equal(mayInviteGuest(admin, guestRow, undefined), false);
-  assert.equal(mayInviteGuest(admin, staffRow, [pipeA.id]), false, 'не гостевая');
-  assert.equal(mayInviteGuest(admin, null, [pipeA.id]), false);
-  // кадровик на назначенных воронках: только в свои воронки
+test('кадровик: гостя приглашает только в свои воронки и не шире своей роли', async () => {
   const hrRole = await newRole({
     name: 'Кадровик гостей',
     rights: ['settings.users'],
@@ -287,13 +237,14 @@ test('политика: isGuest, guestKindChange, mayInviteGuest', async () => {
     pipeline_scope: 'assigned',
   });
   const hr = await newUser(hrRole.id, { pipeline_ids: [pipeA.id] });
-  assert.equal(mayInviteGuest({ user: { id: hr.id } }, guestRow, [pipeA.id]), true);
-  assert.equal(mayInviteGuest({ user: { id: hr.id } }, guestRow, [pipeB.id]), false, 'чужая воронка');
-  // гостевая роль шире роли кадровика — отказ
-  const reportRow = db.prepare('SELECT * FROM roles WHERE id=?').get(reportGuest.id);
-  assert.equal(mayInviteGuest({ user: { id: hr.id } }, reportRow, [pipeA.id]), false, 'роль шире');
   // кадровик того же круга не назначает гостевую роль обычным путём
   const hrCookie = await login(hr.email);
+  const byHr = (role, pipes) => invite(hrCookie, { role_id: role.id, pipeline_ids: pipes }).then(r => r.status);
+  assert.equal(await byHr(guestRole, [pipeA.id]), 201);
+  assert.notEqual(await byHr(guestRole, [pipeB.id]), 201, 'чужая воронка');
+  assert.notEqual(await byHr(reportGuest, [pipeA.id]), 201, 'роль шире');
+  assert.notEqual(await byHr(guestRole, []), 201, 'без воронок');
+  assert.notEqual(await byHr(staffRole, [pipeA.id]), 201, 'не гостевая');
   const hire = await call(hrCookie, 'POST', '/users', {
     name: 'Гость кадровика',
     email: 'hr-guest@example.test',
@@ -543,10 +494,6 @@ const DEAD = { error: 'Приглашение не действует' };
 const NO_INVITE = { error: 'Приглашение не найдено' };
 const DENIED = { error: 'Нет прав на это действие' };
 const TOKEN = /^[A-Za-z0-9_-]{43}$/;
-const guests = on => {
-  if (on) process.env.TODAY_CRM_GUESTS = '1';
-  else delete process.env.TODAY_CRM_GUESTS;
-};
 const invite = (cookie, body = {}) =>
   call(cookie, 'POST', '/invites', {
     role_id: guestRole.id,
@@ -568,8 +515,11 @@ const countEmail = email => db.prepare('SELECT COUNT(*) FROM users WHERE email=?
 const fakeToken = () => randomBytes(32).toString('base64url');
 
 test('гости выключены: приглашения — 404, в /api/settings guests: false', async () => {
-  guests(false);
-  try {
+  // настройка читается при запуске: выключенных гостей проверяет второй сервер
+  const { db, call, owner, newPipeline } = await startServer('access-stage4-off', { TODAY_CRM_GUESTS: '0' });
+  const pipeA = await newPipeline('Воронка');
+  const guestRole = db.prepare("SELECT id FROM roles WHERE kind='guest'").get();
+  {
     assert.equal((await call(owner, 'GET', '/settings')).body.guests, false);
     const token = fakeToken();
     for (const [method, path, body] of [
@@ -586,10 +536,8 @@ test('гости выключены: приглашения — 404, в /api/set
       assert.deepEqual([r.status, r.body], [404, NOT_FOUND], `${method} /invite`);
     }
     assert.equal(db.prepare('SELECT COUNT(*) FROM invites').pluck().get(), 0);
-  } finally {
-    guests(true);
   }
-  assert.equal((await call(owner, 'GET', '/settings')).body.guests, true);
+  assert.equal((await t.call(t.owner, 'GET', '/settings')).body.guests, true);
 });
 
 test('приглашение от ссылки до входа: гость входит, роль гостевая, воронки и срок из приглашения', async () => {
@@ -883,7 +831,7 @@ test('в базе только хеш токена', async () => {
 });
 
 test('перебор: 21-я попытка с неверным токеном — 429, настоящая ссылка с того же адреса работает (Ruling 8)', async () => {
-  loginFailures.clear();
+  freshAddress();
   const { token } = (await invite(owner)).body;
   for (let i = 0; i < 25; i++) {
     const r = i % 2 ? await call('', 'GET', `/invite/${fakeToken()}`) : await accept(fakeToken());
@@ -897,7 +845,7 @@ test('перебор: 21-я попытка с неверным токеном �
   ]) {
     const response = await fetch(t.base + path, {
       method,
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...address() },
       body:
         method === 'POST'
           ? JSON.stringify({ name: 'Г', email: 'brute@example.test', password: 'guest-password' })
@@ -919,15 +867,13 @@ test('перебор: 21-я попытка с неверным токеном �
     (await call('', 'POST', '/login', { email: 'admin@example.test', password: 'passphrase-for-tests' })).status,
     200,
   );
-  loginFailures.clear();
+  freshAddress();
 });
 
 test('база до приглашений: журнал прав пересобирается с видом «invite», строки и номера на месте', async () => {
   const { mkdtempSync, rmSync } = await import('node:fs');
   const { tmpdir } = await import('node:os');
   const { join } = await import('node:path');
-  const { default: Database } = await import('better-sqlite3');
-  const { createDb } = await import('../server/db.js');
   const dir = mkdtempSync(join(tmpdir(), 'today-crm-invites-migrate-'));
   try {
     const file = join(dir, 'crm.db');
@@ -972,7 +918,7 @@ test('база до приглашений: журнал прав пересоб
 
 // ── Правки ревью приглашений ───────────────────────────────────────────────────────────────────────────────────────
 test('гостевая роль со ссылкой не становится обычной; ссылка на ставшую обычной роль — 404, сотрудника нет', async () => {
-  loginFailures.clear();
+  freshAddress();
   const role = await newRole({ name: 'Гостевая со ссылкой', kind: 'guest', rights: [] });
   const sent = (await invite(owner, { role_id: role.id })).body;
   const kind = () => db.prepare('SELECT kind FROM roles WHERE id=?').pluck().get(role.id);
@@ -1000,11 +946,11 @@ test('гостевая роль со ссылкой не становится о
   const moved = await call(owner, 'PATCH', `/roles/${role.id}`, { kind: 'staff' });
   assert.equal(moved.status, 200, JSON.stringify(moved.body));
   assert.equal(kind(), 'staff');
-  loginFailures.clear();
+  freshAddress();
 });
 
 test('предел приглашений и предел входа — разные счётчики: почта «invite:<адрес>» во входе ссылку не закрывает', async () => {
-  loginFailures.clear();
+  freshAddress();
   const { token } = (await invite(owner)).body;
   for (const email of ['invite:127.0.0.1', 'invite:::ffff:127.0.0.1'])
     for (let i = 0; i < 20; i++) {
@@ -1018,11 +964,11 @@ test('предел приглашений и предел входа — раз�
   );
   const page = await call('', 'GET', `/invite/${token}`);
   assert.deepEqual([page.status, page.body], [200, { account: 'today CRM' }]);
-  loginFailures.clear();
+  freshAddress();
 });
 
 test('занятая почта при принятии считается попыткой: после 20 ответов 409 — 429, приглашение действует', async () => {
-  loginFailures.clear();
+  freshAddress();
   const { id, token } = (await invite(owner)).body;
   for (let i = 0; i < 20; i++) {
     const r = await accept(token, { email: 'admin@example.test' });
@@ -1038,13 +984,14 @@ test('занятая почта при принятии считается по�
   assert.deepEqual((await call('', 'GET', `/invite/${other.token}`)).status, 200);
   assert.deepEqual((await call('', 'GET', `/invite/${fakeToken()}`)).body, DEAD);
   assert.equal((await call('', 'GET', `/invite/${token}`)).status, 429, 'страница этой ссылки тоже заперта');
-  loginFailures.clear();
-  assert.equal((await accept(token, { email })).status, 201);
+  // счёт ведётся по ссылке: с другого адреса она тоже заперта до конца окна (само окно — auth/attempts.rs)
+  freshAddress();
+  assert.equal((await accept(token, { email })).status, 429);
 });
 
 // ── Автор приглашения ────────────────────────────────────────────────────────────
 test('ссылка не переживает автора: отключённый автор — его приглашения отозваны, принять нельзя', async () => {
-  loginFailures.clear();
+  freshAddress();
   const hrRole = await newRole({
     name: 'Кадровик-автор',
     rights: ['settings.users'],
@@ -1077,11 +1024,11 @@ test('ссылка не переживает автора: отключённы�
   }
   // приглашения других авторов не тронуты
   assert.equal((await call('', 'GET', `/invite/${mine.token}`)).status, 200);
-  loginFailures.clear();
+  freshAddress();
 });
 
 test('автор отключён в базе или потерял право — принятие 404 «Приглашение не действует» и считается попыткой', async () => {
-  loginFailures.clear();
+  freshAddress();
   const hrRole = await newRole({
     name: 'Кадровик, которого урежут',
     rights: ['settings.users'],
@@ -1120,10 +1067,11 @@ test('автор отключён в базе или потерял право �
   assert.equal(back.status, 200, JSON.stringify(back.body));
   assert.equal((await call('', 'GET', `/invite/${narrowed.token}`)).status, 200);
   // неудачи по живой ссылке считаются по ней: после 20 — 429 именно ей
+  const counted = (await invite(hrCookie)).body;
   db.prepare('UPDATE users SET disabled_at=? WHERE id=?').run(1, hr.id);
-  loginFailures.clear();
-  for (let i = 0; i < 20; i++) assert.deepEqual((await accept(narrowed.token)).body, DEAD, String(i));
-  assert.equal((await accept(narrowed.token)).status, 429);
+  freshAddress();
+  for (let i = 0; i < 20; i++) assert.deepEqual((await accept(counted.token)).body, DEAD, String(i));
+  assert.equal((await accept(counted.token)).status, 429);
   db.prepare('UPDATE users SET disabled_at=NULL WHERE id=?').run(hr.id);
-  loginFailures.clear();
+  freshAddress();
 });

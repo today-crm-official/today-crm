@@ -1,4 +1,4 @@
-// Копирование воронки и массовое «Копировать в» (server/deal-copy.js, server/routes/copy.js):
+// Копирование воронки и массовое «Копировать в» (rust/crates/crm-core/src/copy, crm-server/src/copy.rs):
 // этапы копии, первый этап, общие контакты и компании, поля и теги, без задач, примечаний и истории, корзина
 // пропускается, права, поток записи (ворота, сбой, очередь) и планы запросов. Копии
 // без вебхуков, предел 10 000 у копии воронки, выбор ответственного в «Копировать в», второе копирование — 409 сразу,
@@ -6,11 +6,33 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { startServer } from './access-helpers.mjs';
+import { scansOf, sqlTrace } from './sql-trace.mjs';
 
-const { db, call, owner, newRole, newUser, login, newPipeline, newDeal, setPipelines, disable } =
-  await startServer('deal-copy');
-const { copyPool } = await import('../server/copy-runtime.js');
-const { isWriting } = await import('../server/write-state.js');
+const trace = sqlTrace();
+
+const { db, call, owner, newRole, newUser, login, newPipeline, newDeal, setPipelines, disable } = await startServer(
+  'deal-copy',
+  trace.env,
+);
+
+// Копирование пишет в отдельном процессе. Пока тест держит замок записи SQLite, оно стоит посреди работы: так видно, что
+// в это время отвечает сервер. during(): что проверить, пока копия ждёт; возвращает ответ копии
+async function whileCopying(start, during) {
+  db.exec('BEGIN IMMEDIATE');
+  let running;
+  try {
+    running = start();
+    for (let i = 0; ; i++) {
+      const { headers } = await call(owner, 'GET', '/status');
+      if (headers.get('x-writing') === 'copy') break;
+      assert.ok(i < 500, 'копирование не началось');
+    }
+    await during();
+  } finally {
+    db.exec('ROLLBACK');
+  }
+  return running;
+}
 
 const admin = db.prepare("SELECT id FROM users WHERE email='admin@example.test'").pluck().get();
 const one = (sql, ...params) => db.prepare(sql).get(...params);
@@ -148,7 +170,7 @@ test('копия воронки: те же этапы, все живые сде�
   assert.equal(one('SELECT stage_id FROM deals WHERE id=?', working).stage_id, p.second);
   assert.equal(dealsIn(p.id).length, 3);
   // поток отпустил ворота записи
-  assert.equal(isWriting(), false);
+  assert.equal((await call(owner, 'GET', '/pipelines')).headers.get('x-writing'), null, 'ворота открыты');
 });
 
 test('копия воронки: своё название, один ответственный на все или «как в исходной»; архивная — можно', async () => {
@@ -442,43 +464,26 @@ test('«Копировать в»: корзина и чужие сделки —
   assert.equal((await call(owner, 'POST', '/deals/bulk-copy', { ids: [], stage_id: from.active })).status, 400);
 });
 
-test('поток копирования: пока пишет — ворота закрыты; сбой посреди транзакции не оставляет ничего; второе копирование сотрудника — отказ', async () => {
-  const { createCopyPool, CopyFailedError, CopyUserBusyError } = await import('../server/copy-pool.js');
-  const { copyGrant } = await import('../server/access/policy.js');
+test('сбой посреди копии не оставляет ничего; после него копирование работает', async () => {
   const p = await newPipeline('Воронка потока');
   for (let i = 0; i < 3; i++) newDeal(`Поток ${i}`, p.active, admin);
-  const pool = createCopyPool({ db, testMode: true });
-  const req = { user: { id: admin } };
-  const job = extra => ({
-    kind: 'pipeline',
-    userId: admin,
-    pipelineId: p.id,
-    name: 'Копия потока',
-    scope: { sql: '1', params: {} },
-    grant: copyGrant(req, { sourceOwners: [admin] }),
-    ...extra,
-  });
-  const count = () => one('SELECT COUNT(*) n FROM pipelines').n;
+  const count = () => one('SELECT (SELECT COUNT(*) FROM pipelines)*1000000+(SELECT COUNT(*) FROM deals) n').n;
   const before = count();
-
-  const crashed = pool.run(job({ test: { crash: true } }));
-  await assert.rejects(crashed, CopyFailedError);
-  const thrown = pool.run(job({ test: { throw: true } }));
-  await assert.rejects(thrown, CopyFailedError);
+  // последняя сделка не записывается: к этому времени воронка, этапы и две сделки копии уже в транзакции
+  db.exec(`CREATE TRIGGER copy_fails BEFORE INSERT ON deals WHEN NEW.name='Поток 2'
+    BEGIN SELECT RAISE(ABORT,'сбой теста'); END`);
+  const failed = await call(owner, 'POST', `/pipelines/${p.id}/copy`, {});
+  assert.deepEqual(
+    [failed.status, failed.body],
+    [409, { error: 'Копирование не удалось, ничего не записано. Повторите' }],
+  );
   assert.equal(count(), before);
-  assert.equal(isWriting(), false);
-
-  const slow = pool.run(job({ test: { sleepMs: 400 } }));
-  await assert.rejects(pool.run(job()), CopyUserBusyError);
-  await new Promise(resolve => setTimeout(resolve, 150));
-  assert.equal(pool.writing(), true);
-  assert.equal(isWriting(), true);
-  const result = await slow;
-  assert.equal(result.copied, 3);
-  assert.equal(pool.writing(), false);
-  assert.equal(isWriting(), false);
-  assert.equal(count(), before + 1);
-  assert.equal(copyPool.stats().active, 0);
+  db.exec('DROP TRIGGER copy_fails');
+  const read = await call(owner, 'GET', '/pipelines');
+  assert.equal(read.headers.get('x-writing'), null, 'ворота открыты');
+  const again = await call(owner, 'POST', `/pipelines/${p.id}/copy`, {});
+  assert.equal(again.status, 201, JSON.stringify(again.body));
+  assert.equal(dealsIn(again.body.id).length, 3);
 });
 
 test('копии без вебхуков, без связей из корзины, с ролями этапов в отчётах', async () => {
@@ -540,7 +545,6 @@ test('копии без вебхуков, без связей из корзин�
 });
 
 test('копия воронки: больше 10 000 сделок — 400 с числом и пределом, база не меняется', async () => {
-  const { copyLimitText } = await import('../server/deal-copy.js');
   const p = await newPipeline('Огромная воронка');
   db.prepare(
     "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<10001) INSERT INTO deals (name,stage_id) SELECT 'Много '||i,? FROM n",
@@ -548,7 +552,6 @@ test('копия воронки: больше 10 000 сделок — 400 с ч�
   const pipelines = one('SELECT COUNT(*) n FROM pipelines').n;
   const r = await call(owner, 'POST', `/pipelines/${p.id}/copy`, {});
   assert.equal(r.status, 400);
-  assert.equal(r.body.error, copyLimitText(10001));
   assert.match(r.body.error, /^Сделок в воронке: 10\s001\. Копия воронки берёт не больше 10\s000/);
   assert.equal(one('SELECT COUNT(*) n FROM pipelines').n, pipelines);
   // в корзину: остальным тестам огромная воронка не нужна
@@ -556,102 +559,69 @@ test('копия воронки: больше 10 000 сделок — 400 с ч�
 });
 
 test('второе копирование того же сотрудника — 409 сразу, без Retry-After; пока идёт копия, ответы несут отметку «copy»', async () => {
-  const { copyGrant } = await import('../server/access/policy.js');
   const p = await newPipeline('Воронка повтора');
-  newDeal('Повтор', p.active, admin);
-  const running = copyPool.run({
-    kind: 'pipeline',
-    userId: admin,
-    pipelineId: p.id,
-    name: 'Медленная копия',
-    scope: { sql: '1', params: {} },
-    grant: copyGrant({ user: { id: admin } }, { sourceOwners: [admin] }),
-    test: { sleepMs: 700 },
-  });
-  for (let i = 0; i < 100 && !copyPool.writing(); i++) await new Promise(resolve => setTimeout(resolve, 10));
-  assert.equal(copyPool.writing(), true);
-  const started = Date.now();
-  const second = await call(owner, 'POST', `/pipelines/${p.id}/copy`, {});
-  assert.equal(second.status, 409, JSON.stringify(second.body));
-  assert.equal(second.body.error, 'У вас уже идёт копирование. Дождитесь его конца');
-  assert.equal(second.headers.get('retry-after'), null);
-  assert.ok(Date.now() - started < 500, 'ответ сразу, без ожидания у ворот записи');
-  assert.equal(second.headers.get('x-writing'), 'copy');
-  const bulk = await call(owner, 'POST', '/deals/bulk-copy', { ids: [1], stage_id: p.active });
-  assert.equal(bulk.status, 409);
-  const read = await call(owner, 'GET', '/pipelines');
-  assert.equal(read.headers.get('x-writing'), 'copy');
-  assert.equal((await running).copied, 1);
-  assert.equal(copyPool.writing(), false);
+  const source = newDeal('Повтор', p.active, admin);
+  let write;
+  const first = await whileCopying(
+    () => call(owner, 'POST', `/pipelines/${p.id}/copy`, {}),
+    async () => {
+      const started = Date.now();
+      const second = await call(owner, 'POST', `/pipelines/${p.id}/copy`, {});
+      assert.equal(second.status, 409, JSON.stringify(second.body));
+      assert.equal(second.body.error, 'У вас уже идёт копирование. Дождитесь его конца');
+      assert.equal(second.headers.get('retry-after'), null);
+      assert.ok(Date.now() - started < 500, 'ответ сразу, без ожидания у ворот записи');
+      assert.equal(second.headers.get('x-writing'), 'copy');
+      const bulk = await call(owner, 'POST', '/deals/bulk-copy', { ids: [source], stage_id: p.active });
+      assert.equal(bulk.status, 409);
+      const read = await call(owner, 'GET', '/pipelines');
+      assert.deepEqual([read.status, read.headers.get('x-writing')], [200, 'copy']);
+      // обычная запись ждёт у ворот и проходит после копии
+      let passed = false;
+      write = call(owner, 'PATCH', `/deals/${source}`, { name: 'После копии' }).then(answer => {
+        passed = true;
+        return answer;
+      });
+      await new Promise(resolve => setTimeout(resolve, 200));
+      assert.equal(passed, false, 'запись не ждёт ворот');
+    },
+  );
+  assert.equal(first.status, 201, JSON.stringify(first.body));
+  assert.equal(dealsIn(first.body.id)[0].name, 'Повтор');
+  assert.equal((await write).status, 200);
+  assert.equal(one('SELECT name FROM deals WHERE id=?', source).name, 'После копии');
 });
 
 test('планы копирования: исходные сделки, связи и поля — по индексам, без перебора больших таблиц', async () => {
-  const { COPY_SQL } = await import('../server/deal-copy.js');
-  const { accessFor, dealSqlFor, visibilityOf } = await import('../server/access/policy.js');
-  const scopes = [
-    ['all', 'all'],
-    ['own', 'all'],
-    ['group', 'all'],
-    ['all', 'assigned'],
-  ].map(([deal, pipe]) => {
-    const access = accessFor({
-      id: admin,
-      role_id: 1,
-      kind: 'staff',
-      rights_json: '[]',
-      deal_scope: deal,
-      pipeline_scope: pipe,
-      updated_at: 1,
-      group_id: null,
-    });
-    return dealSqlFor(visibilityOf({ access }), 'd');
-  });
-  const plan = (sql, params) =>
-    db
-      .prepare('EXPLAIN QUERY PLAN ' + sql)
-      .all(params)
-      .map(r => r.detail);
-  const scanned = details =>
-    details.filter(d => {
-      const m = /^SCAN (\w+)/.exec(d);
-      return (
-        m &&
-        ['deals', 'deal_contacts', 'custom_field_values', 'contacts', 'companies', 'd', 'dc', 'v', 'c', 'co'].includes(
-          m[1],
-        )
-      );
-    });
-  for (const scope of scopes) {
-    for (const sql of [
-      COPY_SQL.pipelineDeals(scope.sql),
-      COPY_SQL.pipelineOwners(scope.sql),
-      COPY_SQL.pipelineCount(scope.sql),
-    ]) {
-      const details = plan(sql, { ...scope.params, pipeline: 1 });
-      assert.deepEqual(scanned(details), [], `${sql}\n${JSON.stringify(details)}`);
-      assert.ok(
-        details.some(d => /SEARCH d USING (COVERING )?INDEX idx_deals_(stage_live|owner_live)/.test(d)),
-        JSON.stringify(details),
-      );
-    }
-  }
-  const named = [
-    [COPY_SQL.source, { ids: '[1,2]' }, /SEARCH d USING INTEGER PRIMARY KEY/],
-    [COPY_SQL.contacts, { copy: 1, source: 2 }, /SEARCH dc USING (COVERING )?INDEX sqlite_autoindex_deal_contacts_1/],
-    [COPY_SQL.stageRole, [1, 2], /SEARCH report_stage_roles USING INTEGER PRIMARY KEY/],
-    [COPY_SQL.enterTriggers, [1], /SEARCH stage_triggers USING INDEX idx_stage_triggers_stage/],
-    [
-      COPY_SQL.fields,
-      { copy: 1, source: 2, fields: '[1,2]' },
-      /SEARCH v USING INDEX sqlite_autoindex_custom_field_values_1/,
-    ],
+  const p = await sourcePipeline('Воронка планов');
+  const role = async (deal_scope, pipeline_scope) => {
+    const made = await newRole({ rights: ['deals.create', 'deals.edit'], deal_scope, pipeline_scope });
+    const user = await newUser(made.id);
+    if (pipeline_scope === 'assigned') await setPipelines(user.id, [p.id]);
+    const deal = newDeal('Планы', p.active, user.id);
+    db.prepare('INSERT INTO deal_contacts (deal_id,contact_id) VALUES (?,?)').run(deal, newContact('Планы'));
+    setField(newField(), deal, 'x');
+    return [await login(user.email), deal];
+  };
+  const people = [
+    await role('all', 'all'),
+    await role('own', 'all'),
+    await role('group', 'all'),
+    await role('all', 'assigned'),
   ];
-  for (const [sql, params, index] of named) {
-    const details = plan(sql, params);
-    assert.deepEqual(scanned(details), [], `${sql}\n${JSON.stringify(details)}`);
+  const ran = await trace.during(async () => {
+    for (const [cookie, deal] of people) {
+      const r = await call(cookie, 'POST', '/deals/bulk-copy', { ids: [deal], stage_id: p.second });
+      assert.equal(r.status, 200, JSON.stringify(r.body));
+    }
+    assert.equal((await call(owner, 'GET', `/pipelines/${p.id}/copy-preview`)).status, 200);
+    assert.equal((await call(owner, 'POST', `/pipelines/${p.id}/copy`, {})).status, 201);
+  });
+  const copied = ['deals', 'deal_contacts', 'custom_field_values'];
+  for (const table of copied)
     assert.ok(
-      details.some(d => index.test(d)),
-      `${sql}\n${JSON.stringify(details)}`,
+      ran.some(sql => new RegExp(`\\b${table}\\b`).test(sql) && /SELECT/i.test(sql)),
+      `в журнале нет чтения ${table}`,
     );
-  }
+  assert.deepEqual(scansOf(db, ran), []);
 });

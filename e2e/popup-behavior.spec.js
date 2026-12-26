@@ -1,4 +1,4 @@
-// Поведение всплывающих меню, списков и окон (src/popup-behavior.js, src/use-dismiss.js). Проверяем и то,
+// Поведение всплывающих меню, списков и окон (src/popup-behavior.ts, src/use-dismiss.ts). Проверяем и то,
 // что должно работать, и то, чего модуль делать не должен: забирать фокус из поля ввода и у меню по наведению.
 import { test, expect, uniqueName } from './fixtures.js';
 import { card, WIDE } from './board.js';

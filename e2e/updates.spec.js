@@ -71,26 +71,50 @@ test('настройки: без обновлятора кнопки нет, е�
   await expect(page.getByRole('button', { name: /Обновить до/ })).toHaveCount(0);
 });
 
-// Новая версия: красная цифра в меню и у «Обновлений»,
-// настройки открываются на «Обновлениях», цифра гаснет до следующей версии
-test('новая версия: красная цифра, раздел открывается сам и гасит её', async ({ page }) => {
+test('облако: версию меняет сервис, кнопок и ошибок проверки нет', async ({ page }) => {
+  await page.setViewportSize(WIDE);
+  const managed = { ...base, feed: false, managed: true, latest: null, available: false, updater: { enabled: false } };
+  await page.route('**/api/updates', route => route.fulfill({ json: managed }));
+  await page.goto('/settings');
+  await openSettingsSection(page, 'Обновления');
+  await expect(page.getByText('Версию обновляет today, вам ничего ставить не нужно.')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Проверить обновления' })).toHaveCount(0);
+});
+
+// Новая версия: значок в меню и у «Обновлений» держится, пока её не установили; настройки сами открываются на
+// «Обновлениях» один раз, пока раздел с этой версией не видели
+test('новая версия: значок в меню держится до установки, раздел сам открывается один раз', async ({ page }) => {
   await page.setViewportSize(WIDE);
   let due = true,
+    available = true,
     seen = 0;
   await page.route('**/api/notifications', route => route.fulfill({ json: [] }));
   await page.route('**/api/me/donate-reminder', route => route.fulfill({ json: { due: false } }));
   await page.route('**/api/updates', route => route.fulfill({ json: base }));
-  await page.route('**/api/updates/badge', route => route.fulfill({ json: { due, version: '0.4.0' } }));
+  await page.route('**/api/updates/badge', route =>
+    route.fulfill({ json: available ? { due, available, version: '0.4.0' } : { due: false } }),
+  );
   await page.route('**/api/updates/seen', route => {
     seen++;
     due = false;
     return route.fulfill({ json: { due: false } });
   });
   await page.goto('/deals');
-  const badge = page.locator('.nav-badge[title="Уведомления"]');
+  const badge = page.locator('.nav-badge[title="Доступно новое обновление 0.4.0"]');
   await expect(badge).toHaveText('1');
+  // подменю «Настроек» по наведению говорит то же словами
+  await page.locator('.side nav a[href="/settings"]').hover();
+  await expect(page.locator('.section-menu').getByText('Доступно новое обновление 0.4.0')).toBeVisible();
   await page.goto('/settings');
   await expect(page.locator('.settings-nav button.active')).toHaveText(/Обновления/);
   await expect.poll(() => seen).toBe(1);
-  await expect(badge).toHaveCount(0);
+  await expect(badge).toHaveText('1');
+  await page.goto('/deals');
+  await page.goto('/settings');
+  await expect(page.locator('.settings-nav button.active')).not.toHaveText(/Обновления/);
+  // установили — значка нет
+  available = false;
+  await page.goto('/deals');
+  await expect(page.locator('.side nav a[href="/settings"]')).toBeVisible();
+  await expect(page.locator('.nav-badge')).toHaveCount(0);
 });

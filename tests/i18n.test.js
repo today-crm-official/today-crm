@@ -1,9 +1,13 @@
 // Языки: t() без перевода отдаёт русскую строку, подстановки, падежи; язык и валюта установки,
 // свой язык сотрудника.
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { t, tn, lang } from '../src/i18n.js';
+import { t, tn, lang } from '../src/i18n.ts';
 import { cookieClient, openServer } from './api-harness.mjs';
+import { roleForOld } from './crm-kit.mjs';
 
 test('t(): русский по умолчанию, подстановки, падежи', () => {
   assert.equal(lang(), 'ru');
@@ -18,7 +22,6 @@ test('t(): русский по умолчанию, подстановки, па�
 test('язык и валюта установки, свой язык сотрудника', async () => {
   const { db, base, close } = await openServer('i18n');
   const call = cookieClient(base);
-  const { roleForOld } = await import('../server/access/migrate.js');
   try {
     await call('/setup', 'POST', { name: 'Админ', email: 'a@example.test', password: 'admin-password-1' });
     // guests — приглашения гостей: без TODAY_CRM_GUESTS=1 выключены
@@ -72,11 +75,22 @@ test('язык и валюта установки, свой язык сотру�
   }
 });
 
-// сторож полноты: каждая строка интерфейса в t()/tr() и отчётов в L() переведена на оба языка
+test('сборщик видит переводы в TypeScript и JSX с типами', async context => {
+  const { collectKeys } = await import('../scripts/i18n-keys.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'today-i18n-'));
+  context.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, 'label.ts'), "const label = <T>(value: T) => t('Ключ TS');");
+  writeFileSync(join(dir, 'view.tsx'), "const View = (props: { id: number }) => <b>{tr('Ключ TSX')}</b>;");
+  const keys = collectKeys(dir);
+  assert.ok(keys.includes('Ключ TS'));
+  assert.ok(keys.includes('Ключ TSX'));
+});
+
+// сторож полноты: каждая строка интерфейса в t()/tr() переведена на оба языка
 test('словари: у каждой строки есть английский и сербский перевод', async () => {
   const { collectKeys } = await import('../scripts/i18n-keys.mjs');
-  const { default: en } = await import('../src/i18n/en.js');
-  const { default: sr } = await import('../src/i18n/sr.js');
+  const { default: en } = await import('../src/i18n/en.ts');
+  const { default: sr } = await import('../src/i18n/sr.ts');
   const keys = collectKeys();
   assert.deepEqual(
     keys.filter(k => !en[k]),
@@ -99,8 +113,8 @@ test('словари: у каждой строки есть английский
 // история правок: имя записи, которой автор не видит, сервер пишет
 // «скрытая запись» — на другом языке переводится внутри шаблонов, имена записей остаются как есть
 test('«скрытая запись» в тексте события переводится, имена — нет', async () => {
-  const { setLang, loadLang } = await import('../src/i18n.js');
-  const { eventText } = await import('../src/event-text.js');
+  const { setLang, loadLang } = await import('../src/i18n.ts');
+  const { eventText } = await import('../src/event-text.ts');
   setLang('en', { reload: false });
   try {
     await loadLang();

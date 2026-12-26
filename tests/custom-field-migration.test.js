@@ -3,8 +3,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import Database from 'better-sqlite3';
-import { createDb } from '../server/db.js';
+import Database from '../scripts/lib/sqlite.mjs';
+import { createDb } from './crm-kit.mjs';
 
 test('значения старых дополнительных полей переживают появление типа «Список»', () => {
   const folder = mkdtempSync(join(tmpdir(), 'today-crm-fields-')),

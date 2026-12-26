@@ -1,12 +1,29 @@
 // Равенство правил: сделки, которые раньше показывал браузер (matchDealFilter по всем сделкам воронки, порядок доски
 // sortForBoard, сортировка списка sortDeals, прежний поиск /deals/search-ids — oldSearchIds), и сделки, которые теперь отдаёт сервер
-// (server/deal-query.js + src/deal-query.js). Случайные сделки и 300 случайных фильтров: списки должны совпасть.
+// (rust/crates/crm-core/src/deals + src/deal-query.ts). Случайные сделки и 300 случайных фильтров: списки должны совпасть.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { matchDealFilter, emptyDealFilter } from '../src/deal-filter-match.js';
-import { dealParams } from '../src/deal-query.js';
-import { sortDeals } from '../src/deal-table-sort.js';
+import { matchDealFilter, emptyDealFilter } from '../src/deal-filter-match.ts';
+import { dealParams } from '../src/deal-query.ts';
+import { sortDeals } from '../src/deal-table-sort.ts';
 import { cookieClient, openServer } from './api-harness.mjs';
+
+// эталон правила поиска, написанный отдельно от сервера: каждое слово запроса — с начала слова записи или в её
+// слитном написании, цифры — подстрокой
+const plain = text =>
+  String(text ?? '')
+    .toLowerCase()
+    .replaceAll('ё', 'е');
+const solid = text => text.replace(/[^\p{L}\p{N}]/gu, '');
+function containsSearch(raw, wanted) {
+  const text = plain(raw);
+  const starts = text.split(/[^\p{L}\p{N}]+/u).concat(text.split(/\s+/).map(solid));
+  const words = plain(wanted).split(/\s+/).map(solid).filter(Boolean);
+  return Number(
+    words.length > 0 &&
+      words.every(word => (/^\d+$/.test(word) ? text.includes(word) : starts.some(start => start.startsWith(word)))),
+  );
+}
 
 const boardKey = deal => deal.board_position ?? -deal.id;
 
@@ -35,6 +52,7 @@ function oldSearchIds(db, pid, q) {
 
 test('сделки: сервер отдаёт ровно то, что раньше отбирал браузер', async () => {
   const { db, base, close } = await openServer('dealq');
+  db.function('contains_search', { deterministic: true }, containsSearch);
   // ответ целиком; expectOk = false — статус проверяет сам тест
   const client = cookieClient(base, { lenient: true });
   const request = (path, method, body, expectOk = true) => client.full(path, method, body, expectOk ? undefined : null);
@@ -73,7 +91,7 @@ test('сделки: сервер отдаёт ровно то, что раньш
     const size = db
       .prepare("INSERT INTO custom_fields (entity_type,name,field_type) VALUES ('deal','Штат','number')")
       .run().lastInsertRowid;
-    // у каждой компании свой телефон: одинаковый — дубль (server/duplicate-guard.js)
+    // у каждой компании свой телефон: одинаковый — дубль (rust/crates/crm-core/src/schema/duplicates.sql)
     const companies = ['ООО Ромашка', 'Ёлка и Ко', 'Альфа Строй'].map(
       (name, i) =>
         db

@@ -6,37 +6,38 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createDb } from '../server/db.js';
-import { createSearchIndex, searchCond, searchHits, searchParams, searchQuery } from '../server/search-index.js';
+import { createDb } from './crm-kit.mjs';
 
-const TYPES = ['contact', 'company', 'deal'];
-
+// код строки данных в триграммах — четыре младших бита номера (rust/crates/crm-core/src/sql/search/terms.rs)
+const CODES = { contact: 0, company: 1, deal: 2, contact_details: 9 };
+const hits = (db, text, types) =>
+  db
+    .prepare(
+      `SELECT rowid>>4 FROM search_fts WHERE search_fts MATCH ? AND (rowid&15) IN (${types.map(t => CODES[t])}) ORDER BY 1`,
+    )
+    .pluck()
+    .all(`" ${text}"`);
 // находки через триграммы и перебором строк индекса — должны совпасть
-const both = (db, text) => {
-  const sq = searchQuery(text),
-    p = searchParams(sq);
-  const list = TYPES.map(t => `'${t}'`).join(',');
-  return {
-    fts: db
-      .prepare(`SELECT entity_id FROM (${searchHits(TYPES, sq)}) ORDER BY 1`)
-      .pluck()
-      .all(p),
-    scan: db
-      .prepare(`SELECT entity_id FROM search_index WHERE entity_type IN (${list}) AND ${searchCond(sq)} ORDER BY 1`)
-      .pluck()
-      .all(p),
-  };
-};
+const both = (db, text) => ({
+  fts: hits(db, text, ['contact', 'company', 'deal']),
+  scan: db
+    .prepare(
+      "SELECT entity_id FROM search_index WHERE entity_type IN ('contact','company','deal') AND instr(text,?)>0 ORDER BY 1",
+    )
+    .pluck()
+    .all(' ' + text),
+});
 
 test('триграммы поиска: правки индекса в обход нового кода и запуск после отката', () => {
   const dir = mkdtempSync(join(tmpdir(), 'today-fts-rollback-'));
   const path = join(dir, 'crm.db');
   try {
     let db = createDb(path);
-    createSearchIndex(db);
     const company = id => db.prepare('INSERT INTO companies (id,name) VALUES (?,?)').run(id, `Ромашкоцвет ${id}`);
     for (const id of [1, 2, 3]) company(id);
-    createSearchIndex(db).refresh();
+    db.close();
+    // при запуске CRM записывает в индекс всё, что правили без неё
+    db = createDb(path);
     assert.deepEqual(both(db, 'ромашкоцвет').fts, [1, 2, 3]);
 
     // прежняя версия пишет строки индекса сама: замена (INSERT OR REPLACE), удаление, новая строка
@@ -62,7 +63,6 @@ test('триграммы поиска: правки индекса в обход
     assert.notDeepEqual(both(db, 'васильковый').fts, both(db, 'васильковый').scan, 'триграммы должны были устареть');
     db.close();
     db = createDb(path);
-    createSearchIndex(db);
     for (const text of ['ромашкоцвет', 'лютикоцвет', 'васильковый']) {
       const { fts, scan } = both(db, text);
       assert.deepEqual(fts, scan, text);
@@ -81,7 +81,6 @@ test('триграммы поиска: триггеры прежнего наб�
   const path = join(dir, 'crm.db');
   try {
     let db = createDb(path);
-    createSearchIndex(db);
     db.prepare("INSERT INTO contacts (id,name,email) VALUES (1,'Иван Чижов','snegir.box@example.test')").run();
     // как оставила версия 6: триггер вставки без кода строк данных, контакт одной строкой с почтой, версия 6
     db.exec(`DROP TRIGGER trg_search_fts_insert;
@@ -93,17 +92,14 @@ test('триграммы поиска: триггеры прежнего наб�
     db.prepare("UPDATE search_meta SET value='6' WHERE key='version'").run();
     db.close();
     db = createDb(path);
-    createSearchIndex(db);
     const sql = db.prepare("SELECT sql FROM sqlite_master WHERE name='trg_search_fts_insert'").pluck().get();
     assert.match(sql, /contact_details/, 'триггер вставки знает код строки данных');
     const text = type =>
       db.prepare('SELECT text FROM search_index WHERE entity_type=? AND entity_id=1').pluck().get(type);
     assert.doesNotMatch(text('contact'), /snegir/);
     assert.match(text('contact_details'), /snegir box example test/);
-    const sq = searchQuery('snegir');
-    const hits = types => db.prepare(searchHits(types, sq)).pluck().all(searchParams(sq));
-    assert.deepEqual(hits(['contact']), []);
-    assert.deepEqual(hits(['contact', 'contact_details']), [1]);
+    assert.deepEqual(hits(db, 'snegir', ['contact']), []);
+    assert.deepEqual(hits(db, 'snegir', ['contact', 'contact_details']), [1]);
     // триграммы — ровно строки индекса: ни одной лишней (строки прежней версии убраны вместе с таблицей)
     assert.equal(
       db.prepare('SELECT COUNT(*) FROM search_fts').pluck().get(),

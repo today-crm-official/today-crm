@@ -3,15 +3,12 @@
 import assert from 'node:assert/strict';
 import { dirname, join } from 'node:path';
 import { chromium } from '@playwright/test';
+import { openCrm, startCrm } from '../lib/crm.mjs';
+import { freePort } from '../lib/free-port.mjs';
 import { login } from './route-tour.mjs';
 
 const file = process.argv[2];
 assert.ok(file, 'Укажите тестовую базу seed-scale');
-Object.assign(process.env, { DATABASE_PATH: file, UPLOAD_DIR: join(dirname(file), 'uploads'), NODE_ENV: 'test' });
-const { app, db } = await import('../../server/index.js');
-const server = app.listen(0, '127.0.0.1');
-await new Promise(resolve => server.once('listening', resolve));
-const base = 'http://127.0.0.1:' + server.address().port;
 const records = {
   contacts: 'Мира Журавлёва',
   companies: 'Привет Северстрой Холод',
@@ -27,10 +24,10 @@ const cases = [
   ['двойники', 'Жуpaвлёва', 'contacts'],
   ['имя и фамилия', 'Мираа Журавлева', 'contacts'],
   ['фамилия и имя', 'Журавлева Мриа', 'contacts'],
-  ['телефон', '+7 (962) 587-40-91', 'contacts'],
+  ['телефон', '+7 (999) 017-40-91', 'contacts'],
   ['почта', 'mira.zhuravlena@inbox.test', 'contacts'],
   ['ошибка в домене', 'mira.zhuravleva@inbax.test', 'contacts'],
-  ['перестановка в телефоне', '89625873491', 'contacts'],
+  ['перестановка в телефоне', '89990173491', 'contacts'],
   ['замена', 'Холад', 'companies'],
   ['пропуск', 'Холд', 'companies'],
   ['лишняя', 'Холлод', 'companies'],
@@ -51,17 +48,17 @@ const cases = [
   ['два слова', 'Аэропотр Сочи', 'deals'],
 ];
 const p95 = times => times.toSorted((a, b) => a - b)[Math.ceil(times.length * 0.95) - 1];
-let browser;
-try {
-  const { cookie } = await login(base, 'load01@load.test');
-  const id = 900001;
+// записи — до запуска: пока CRM работает, в базу пишет только она
+const id = 900001;
+{
+  const db = openCrm(file);
   db.transaction(() => {
     const stage = db.prepare("SELECT id FROM stages WHERE kind='active' ORDER BY id LIMIT 1").pluck().get();
     if (!db.prepare('SELECT 1 FROM contacts WHERE id=?').get(id))
       db.prepare('INSERT INTO contacts (id,name,phone,email) VALUES (?,?,?,?)').run(
         id,
         records.contacts,
-        '+7 (962) 587-43-91',
+        '+7 (999) 017-43-91',
         'mira.zhuravleva@inbox.test',
       );
     if (!db.prepare('SELECT 1 FROM companies WHERE id=?').get(id))
@@ -71,6 +68,19 @@ try {
     for (const [table, name] of Object.entries(records))
       assert.equal(db.prepare(`SELECT name FROM ${table} WHERE id=?`).pluck().get(id), name);
   })();
+  db.close();
+}
+const crm = await startCrm({
+  database: file,
+  uploads: join(dirname(file), 'uploads'),
+  port: await freePort(),
+  stdio: 'ignore',
+  env: { RATE_LIMIT_RPS: '500', RATE_LIMIT_BURST: '2000' },
+});
+const { base } = crm;
+let browser;
+try {
+  const { cookie } = await login(base, 'load01@load.test');
   const search = async q => {
     const r = await fetch(base + '/api/search?limit=10&q=' + encodeURIComponent(q), { headers: { Cookie: cookie } });
     assert.equal(r.status, 200);
@@ -123,5 +133,5 @@ try {
     console.log(`${rows.filter(r => r.hit).length}/${rows.length}, p95 ${p95(rows.map(r => r.ms)).toFixed(1)} мс`);
 } finally {
   await browser?.close();
-  server.close();
+  await crm.stop();
 }

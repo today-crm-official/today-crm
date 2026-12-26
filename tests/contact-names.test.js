@@ -2,20 +2,7 @@
 // строка name остаётся в том порядке, как записали; запись name в обход — целиком в «Имя».
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { splitName } from '../server/person-name.js';
 import { cookieClient, openServer } from './api-harness.mjs';
-
-test('словарь имён: имя и фамилия в любом порядке, отчество к имени, спорное — целиком в имя', () => {
-  assert.deepEqual(splitName('Наталья Яфизова'), { first: 'Наталья', last: 'Яфизова', sure: true });
-  assert.deepEqual(splitName('Енютина Анна'), { first: 'Анна', last: 'Енютина', sure: true });
-  assert.deepEqual(splitName('Иванов Пётр Сергеевич'), { first: 'Пётр Сергеевич', last: 'Иванов', sure: true });
-  assert.deepEqual(splitName('Дмитрий Прохоревич'), { first: 'Дмитрий', last: 'Прохоревич', sure: true });
-  assert.deepEqual(splitName('Ирина Ким'), { first: 'Ирина', last: 'Ким', sure: true });
-  assert.equal(splitName('Грищенко (Стрелкова) Анна Андреевна').sure, false);
-  assert.equal(splitName('Т-Мобайл — Енютина Анна').sure, false);
-  assert.equal(splitName('ООО Ромашка').sure, false);
-  assert.deepEqual(splitName('Мир Танков'), { first: 'Мир Танков', last: '', sure: false });
-});
 
 test('контакт: имя и фамилия через API и формы', async () => {
   const { db, base, close } = await openServer('names');

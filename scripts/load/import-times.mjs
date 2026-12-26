@@ -1,302 +1,200 @@
-// today CRM: замер загрузки таблиц на большой базе: создание индексов поиска, расчёт плана и
-// применение 10 000 строк «новые сделки» и «обновить», время и куча потока, ответы чтения и записи во время применения
-// (ворота записи), планы запросов поиска. Боевая медленнее машины разработчика примерно в 13 раз.
+// today CRM: замер загрузки таблиц на большой базе: расчёт плана и применение 10 000 строк «новые сделки»,
+// «обновить» и «обновить по телефону» под ролью «свои», ответы чтения и записи во время применения.
+// Идёт тем же путём, что MCP и окно загрузки: /api/import/plans. Боевая медленнее машины разработчика примерно в 13 раз.
 //   node scripts/seed-scale.mjs tmp/agent-import/big/crm.db --deals 200000 --pipelines 25 --users 50
 //   node scripts/load/import-times.mjs <база.db> [строк=10000]
 // База меняется (загрузка пишет сделки): скрипт сам работает с копией <база>.work рядом. Только вымышленные данные.
-import { copyFileSync, existsSync, rmSync } from 'node:fs';
-import Database from 'better-sqlite3';
-import { registerDuplicateFunctions } from '../../server/duplicate-guard.js';
+import { copyFileSync, rmSync } from 'node:fs';
+import { formatPhone } from '../../src/phone-mask.ts';
+import { openCrm, startCrm } from '../lib/crm.mjs';
+import { freePort } from '../lib/free-port.mjs';
 import { login } from './route-tour.mjs';
 
 const [file, rowsArg = '10000'] = process.argv.slice(2);
 if (!file) throw new Error('укажите базу: node scripts/load/import-times.mjs tmp/agent-import/big/crm.db');
 const N = Number(rowsArg);
 const work = `${file}.work`;
-for (const ext of ['', '-wal', '-shm']) if (existsSync(work + ext)) rmSync(work + ext);
+const sleep = time => new Promise(resolve => setTimeout(resolve, time));
+const ms = since => Math.round(performance.now() - since);
+for (const ext of ['', '-wal', '-shm']) rmSync(work + ext, { force: true });
 {
   // чистая копия: контрольная точка WAL, потом файл
-  const src = new Database(file);
-  src.pragma('wal_checkpoint(TRUNCATE)');
-  src.close();
+  const source = openCrm(file, { schema: false });
+  source.pragma('wal_checkpoint(TRUNCATE)');
+  source.close();
   copyFileSync(file, work);
 }
-const ms = t0 => Math.round(performance.now() - t0);
+
+// данные и права — до запуска: пока CRM работает, в базу пишет только она
+const db = openCrm(work);
+const all = (sql, ...args) =>
+  db
+    .prepare(sql)
+    .pluck()
+    .all(...args);
+const pipes = db.prepare("SELECT id,name FROM pipelines WHERE name LIKE 'Демо%' ORDER BY id").all();
+const pipeline = pipes[2];
+const ten = pipes.slice(0, 10);
+const phones = all("SELECT phone FROM contacts WHERE phone<>'' ORDER BY id LIMIT 5000");
+const companies = all('SELECT name FROM companies ORDER BY id LIMIT 5000');
+const dealIds = all(
+  `SELECT d.id FROM deals d JOIN stages s ON s.id=d.stage_id WHERE s.kind='active'
+     AND s.pipeline_id IN (SELECT value FROM json_each(?)) ORDER BY d.id LIMIT ?`,
+  JSON.stringify(ten.map(p => p.id)),
+  N,
+);
+const own = db.prepare("SELECT id,role_id FROM users WHERE email='load10@load.test'").get();
+const rights = db.prepare('SELECT rights_json FROM roles WHERE id=?').pluck().get(own.role_id);
+db.prepare('UPDATE roles SET rights_json=? WHERE id=?').run(
+  JSON.stringify([
+    ...new Set([...JSON.parse(rights), 'deals.import', 'deals.edit', 'contacts.edit', 'contacts.create']),
+  ]),
+  own.role_id,
+);
+// телефоны вымышленной базы записаны без дефисов («+7 (900) 1000000»), а сервер ищет по маске
+const mask = db.prepare('UPDATE contacts SET phone=? WHERE phone=?');
+const ownPhones = all(
+  `SELECT DISTINCT c.phone FROM deals d JOIN contacts c ON c.id=d.contact_id JOIN stages s ON s.id=d.stage_id
+     WHERE d.owner_id=? AND d.deleted_at IS NULL AND s.kind='active' AND c.phone<>'' LIMIT ?`,
+  own.id,
+  N,
+).map(phone => {
+  const masked = formatPhone(phone);
+  if (masked !== phone) mask.run(masked, phone);
+  return masked;
+});
+const ownPipes = all(
+  `SELECT name FROM pipelines WHERE id IN
+     (SELECT s.pipeline_id FROM deals d JOIN stages s ON s.id=d.stage_id WHERE d.owner_id=?)`,
+  own.id,
+);
+db.close();
+
+const crm = await startCrm({
+  database: work,
+  uploads: process.env.UPLOAD_DIR || '/tmp/today-import-times-uploads',
+  port: await freePort(),
+  stdio: 'ignore',
+  env: { RATE_LIMIT_RPS: '500', RATE_LIMIT_BURST: '2000' },
+});
 const out = [];
 const say = (name, value, note = '') => {
   out.push(`| ${name} | ${value} | ${note} |`);
   console.log(`${name}: ${value} ${note}`);
 };
-
-// 1. индексы поиска дублей: убрать и построить заново
-{
-  const db = new Database(work);
-  registerDuplicateFunctions(db); // правка телефонов ниже идёт через триггеры защиты от дублей
-  const idx = [
-    ['idx_contacts_phone', 'contacts(phone)'],
-    ['idx_contacts_work_phone', 'contacts(work_phone)'],
-    ['idx_contacts_email_lower', 'contacts(lower(email))'],
-    ['idx_custom_values_value', 'custom_field_values(field_id, value)'],
-  ];
-  let total = 0;
-  for (const [name, def] of idx) {
-    db.exec(`DROP INDEX IF EXISTS ${name}`);
-    const t0 = performance.now();
-    db.exec(`CREATE INDEX ${name} ON ${def}`);
-    const t = ms(t0);
-    total += t;
-    say(`Индекс ${name}`, `${t} мс`);
-  }
-  say('Индексы дублей всего', `${total} мс`, 'на машине разработчика; боевой сервер ×13');
-  db.close();
-}
-
-process.env.DATABASE_PATH = work;
-process.env.UPLOAD_DIR ||= '/tmp/today-import-times-uploads';
-process.env.NODE_ENV = 'test';
-const { app, db } = await import('../../server/index.js');
-const { importPool } = await import('../../server/import-runtime.js');
-const { searchIndex } = await import('../../server/core.js');
-const { createPlan, addRows, getPlan } = await import('../../server/import/plans.js');
-const { importGrant } = await import('../../server/access/policy.js');
-const { parseSettings } = await import('../../server/import/settings.js');
-const { LOOKUP_SQL } = await import('../../server/import/lookup.js');
-const server = app.listen(0, '127.0.0.1');
-await new Promise(resolve => server.once('listening', resolve));
-const base = `http://127.0.0.1:${server.address().port}`;
-const { cookie, user } = await login(base, 'load01@load.test');
-let actor = user;
-const grant = () => importGrant({ user: { id: actor.id }, via: 'mcp' });
-const pipes = db.prepare("SELECT id,name FROM pipelines WHERE name LIKE 'Демо%' ORDER BY id").all();
-const P = pipes[2];
-
-const phones = db.prepare('SELECT phone FROM contacts WHERE phone<>? ORDER BY id LIMIT 5000').pluck().all('');
-const companies = db.prepare('SELECT name FROM companies ORDER BY id LIMIT 5000').pluck().all();
-
-function makePlan(kind, rawSettings, rows) {
-  const { settings } = parseSettings(kind, rawSettings);
-  const id = createPlan(db, actor.id, kind, settings);
-  for (let i = 0; i < rows.length; i += 500) addRows(db, id, actor.id, rows.slice(i, i + 500));
-  const plan = getPlan(db, id, actor.id);
-  return {
-    kind,
-    planId: id,
-    settings,
-    grant: grant(),
-    columns: JSON.parse(plan.columns_json),
-    rowsCount: rows.length,
-    apply: false,
-  };
-}
-// чтение и запись других запросов, пока идёт расчёт: ответы и ожидание ворот
-async function probes(promise) {
-  const reads = [],
-    late = [];
-  let last = performance.now(),
-    done = false;
-  const timer = setInterval(() => {
-    const t = performance.now();
-    late.push(t - last - 20);
-    last = t;
-  }, 20);
-  promise.finally(() => (done = true));
-  const dealId = db.prepare('SELECT id FROM deals WHERE deleted_at IS NULL LIMIT 1 OFFSET 777').pluck().get();
-  let write = null;
-  setTimeout(async () => {
-    const t0 = performance.now();
-    const r = await fetch(`${base}/api/deals/${dealId}`, {
-      method: 'PATCH',
+const caller =
+  cookie =>
+  async (method, path, body, ok = [200, 201, 202]) => {
+    const response = await fetch(crm.base + path, {
+      method,
       headers: { Cookie: cookie, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ price: 123 }),
+      body: body && JSON.stringify(body),
     });
-    write = { status: r.status, ms: ms(t0) };
-  }, 150);
+    const data = await response.json();
+    if (!ok.includes(response.status)) throw new Error(`${method} ${path}: ${response.status} ${data.error}`);
+    return { status: response.status, data };
+  };
+
+// чтение и одна правка сделки, пока идёт применение
+async function during(call, job) {
+  let done = false;
+  const finished = job.finally(() => (done = true));
+  const reads = [];
+  const write = sleep(150).then(async () => {
+    const since = performance.now();
+    const { status } = await call('PATCH', `/api/deals/${dealIds[0]}`, { price: 123 }, [200, 404, 409, 503]);
+    return `${ms(since)} мс (${status})`;
+  });
   while (!done) {
-    const t0 = performance.now();
-    const r = await fetch(`${base}/api/deals?pipeline_id=${P.id}&limit=100`, { headers: { Cookie: cookie } });
-    await r.arrayBuffer();
-    reads.push({ status: r.status, ms: ms(t0) });
-    await new Promise(res => setTimeout(res, 100));
+    const since = performance.now();
+    await call('GET', `/api/deals?pipeline_id=${pipeline.id}&limit=100`);
+    reads.push(ms(since));
+    await sleep(100);
   }
-  clearInterval(timer);
-  await new Promise(res => setTimeout(res, 300));
-  return { reads, write, worstLate: Math.round(Math.max(0, ...late)) };
+  return { reads, write: await write, plan: await finished };
 }
-async function measure(label, job) {
-  const t0 = performance.now();
-  const plan = await importPool.run(job);
-  say(
-    `${label}: сводка плана`,
-    JSON.stringify({
-      найдено: plan.summary['сделок найдено'],
-      тег: plan.summary['тег поставлен'],
-      сделок: plan.summary.сделок,
-    }),
+// расчёт и применение отвечают 202, если не уложились в срок ответа: дальше ждём по плану
+async function settle(call, first) {
+  let { status, data } = first;
+  while (status === 202 || ['computing', 'applying'].includes(data.status)) {
+    await sleep(50);
+    ({ status, data } = await call('GET', `/api/import/plans/${data.plan_id}`));
+  }
+  return data;
+}
+async function measure(label, call, kind, settings, rows) {
+  const { data: made } = await call('POST', '/api/import/plans', { kind, settings });
+  const path = `/api/import/plans/${made.plan_id}`;
+  let since = performance.now();
+  for (let i = 0; i < rows.length; i += 500) await call('POST', `${path}/rows`, { rows: rows.slice(i, i + 500) });
+  say(`${label}: отправка строк`, `${ms(since)} мс`);
+  since = performance.now();
+  const plan = await settle(call, await call('POST', `${path}/compute`, {}));
+  say(`${label}: расчёт плана`, `${ms(since)} мс`, JSON.stringify(plan.summary));
+  if (plan.status !== 'ready') throw new Error(`${label}: план не готов: ${JSON.stringify(plan).slice(0, 600)}`);
+  since = performance.now();
+  const job = call('POST', `${path}/apply`, {}).then(first => settle(call, first));
+  const {
+    reads,
+    write,
+    plan: applied,
+  } = await during(
+    call,
+    job.then(result => ({ ...result, took: ms(since) })),
   );
-  say(
-    `${label}: расчёт плана`,
-    `${ms(t0)} мс`,
-    `поток ${plan.stats.ms} мс, куча ${plan.stats.heapMb} МБ; проблем ${plan.problemTotal}; окно записи 0 (план без блокировки)`,
-  );
-  if (plan.problemTotal) console.log(JSON.stringify(plan.problems.slice(0, 3)));
-  const t1 = performance.now();
-  const running = importPool.run({ ...job, apply: true, expect: plan.summary });
-  const pr = await probes(running);
-  const applied = await running;
-  say(
-    `${label}: применение (окно записи)`,
-    `${ms(t1)} мс`,
-    `поток ${applied.stats.ms} мс, куча ${applied.stats.heapMb} МБ; записано ${applied.committed}`,
-  );
-  // отметки поиска после применения: фоновый проход кусками (drainSearchMarks) и первый refresh после него
-  const pending = () => db.prepare('SELECT COUNT(*) FROM search_dirty').pluck().get();
-  const marks = pending();
-  let last = performance.now(),
-    worstLate = 0;
-  const lag = setInterval(() => {
-    const t = performance.now();
-    worstLate = Math.max(worstLate, t - last - 10);
-    last = t;
-  }, 10);
-  const td = performance.now();
-  while (pending() > 0 && performance.now() - td < 60000) await new Promise(res => setTimeout(res, 20));
-  clearInterval(lag);
-  say(
-    `${label}: фоновый разбор отметок поиска`,
-    `${ms(td)} мс`,
-    `отметок ${marks}; цикл событий опаздывал до ${Math.round(worstLate)} мс`,
-  );
-  const tr = performance.now();
-  const refreshed = searchIndex.refresh();
-  say(`${label}: первый refresh поиска после разбора`, `${ms(tr)} мс`, `пересчитано записей ${refreshed}`);
-  const worst = Math.max(0, ...pr.reads.map(r => r.ms));
-  say(
-    `${label}: чтение во время применения`,
-    `${pr.reads.length} запросов, худший ${worst} мс`,
-    `статусы ${[...new Set(pr.reads.map(r => r.status))]}; цикл событий опаздывал до ${pr.worstLate} мс`,
-  );
-  say(
-    `${label}: запись PATCH во время применения`,
-    pr.write ? `${pr.write.ms} мс (${pr.write.status})` : 'не успела',
-    'ждёт ворота',
-  );
-  return applied;
+  if (applied.status !== 'applied') throw new Error(`${label}: не применён: ${JSON.stringify(applied).slice(0, 600)}`);
+  say(`${label}: применение`, `${applied.took} мс`);
+  say(`${label}: чтение во время применения`, `худшее ${Math.max(...reads)} мс`, `запросов ${reads.length}`);
+  say(`${label}: правка сделки во время применения`, write, 'ждёт ворота записи');
 }
 
-// 2. новые сделки: 30% контактов и компаний уже есть
-const newRows = Array.from({ length: N }, (_, i) => ({
-  Название: `Загрузка ${i}`,
-  Компания: i % 10 < 3 ? companies[i % companies.length] : `Новая компания ${i}`,
-  Имя: `Имя ${i}`,
-  Телефон: i % 10 < 3 ? phones[i % phones.length] : `8903${String(1000000 + i)}`,
-}));
-await measure(
-  `Новые сделки, ${N} строк`,
-  makePlan(
+try {
+  const admin = caller((await login(crm.base, 'load01@load.test')).cookie);
+  // 30% контактов и компаний уже есть
+  await measure(
+    `Новые сделки, ${N} строк`,
+    admin,
     'new_deals',
     {
-      pipeline: P.name,
+      pipeline: pipeline.name,
       deal_name: '{Название}',
       stage: 'Новые',
       tags: ['замер'],
       company: { name: 'Компания' },
       contact: { name: 'Имя', phone: 'Телефон' },
     },
-    newRows,
-  ),
-);
-
-// 3. обновить: сделки из десяти воронок, перевод на новый этап, тег, телефон в контакт
-const ids = db
-  .prepare(
-    `SELECT d.id FROM deals d JOIN stages s ON s.id=d.stage_id WHERE s.kind='active' AND s.pipeline_id IN (${pipes
-      .slice(0, 10)
-      .map(p => p.id)
-      .join(',')}) AND d.name NOT LIKE 'Загрузка%' ORDER BY d.id LIMIT ?`,
-  )
-  .pluck()
-  .all(N);
-const updRows = ids.map((id, i) => ({ Сделка: String(id), Телефон: `8905${String(2000000 + i)}` }));
-await measure(
-  `Обновить, ${ids.length} строк`,
-  makePlan(
+    Array.from({ length: N }, (_, i) => ({
+      Название: `Загрузка ${i}`,
+      Компания: i % 10 < 3 ? companies[i % companies.length] : `Новая компания ${i}`,
+      Имя: `Имя ${i}`,
+      Телефон: i % 10 < 3 ? phones[i % phones.length] : `8903${1000000 + i}`,
+    })),
+  );
+  // сделки из десяти воронок: новый этап, тег, телефон в контакт
+  await measure(
+    `Обновить, ${dealIds.length} строк`,
+    admin,
     'update_deals',
     {
-      find: { deal_id: 'Сделка', pipelines: pipes.slice(0, 10).map(p => p.name) },
+      find: { deal_id: 'Сделка', pipelines: ten.map(p => p.name) },
       stage: 'Проверено',
       create_stage_after: 'Новые',
       add_tags: ['замер2'],
       contact: { fill: { phone: 'Телефон' } },
     },
-    updRows,
-  ),
-);
-
-// 3б. обновление по телефону контакта под ролью «свои»: условие видимости на каждую строку раньше стоило ~5 мс
-{
-  const own = db.prepare("SELECT id,role_id FROM users WHERE email='load10@load.test'").get();
-  const role = db.prepare('SELECT rights_json FROM roles WHERE id=?').get(own.role_id);
-  const rights = [
-    ...new Set([
-      ...JSON.parse(role.rights_json),
-      'deals.import',
-      'deals.edit',
-      'contacts.edit',
-      'contacts.create',
-      'api.mcp',
-    ]),
-  ];
-  db.prepare('UPDATE roles SET rights_json=? WHERE id=?').run(JSON.stringify(rights), own.role_id);
-  actor = own;
-  const phonesOwn = db
-    .prepare(
-      "SELECT DISTINCT c.phone FROM deals d JOIN contacts c ON c.id=d.contact_id JOIN stages s ON s.id=d.stage_id WHERE d.owner_id=? AND d.deleted_at IS NULL AND s.kind='active' AND c.phone<>'' LIMIT ?",
-    )
-    .pluck()
-    .all(own.id, N);
-  // телефоны сида записаны без дефисов («+7 (900) 1000000»): сервер ищет в маске, поэтому у этих контактов телефон приводится к маске
-  const { formatPhone } = await import('../../src/phone-mask.js');
-  const fix = db.prepare('UPDATE contacts SET phone=? WHERE phone=?');
-  const masked = phonesOwn.map(p => {
-    const f = formatPhone(p);
-    if (f !== p) fix.run(f, p);
-    return f;
-  });
-  const ownPipes = db
-    .prepare('SELECT DISTINCT s.pipeline_id FROM deals d JOIN stages s ON s.id=d.stage_id WHERE d.owner_id=?')
-    .pluck()
-    .all(own.id);
-  const names = db
-    .prepare(`SELECT name FROM pipelines WHERE id IN (${ownPipes.join(',')})`)
-    .pluck()
-    .all();
+    dealIds.map((id, i) => ({ Сделка: String(id), Телефон: `8905${2000000 + i}` })),
+  );
+  // роль «свои»: условие видимости на каждую строку
+  const manager = caller((await login(crm.base, 'load10@load.test')).cookie);
   await measure(
-    `Обновить по телефону, роль «свои», ${masked.length} строк`,
-    makePlan(
-      'update_deals',
-      { find: { contact_phone: 'Телефон', pipelines: names }, add_tags: ['замер3'] },
-      masked.map(p => ({ Телефон: p })),
-    ),
+    `Обновить по телефону, роль «свои», ${ownPhones.length} строк`,
+    manager,
+    'update_deals',
+    { find: { contact_phone: 'Телефон', pipelines: ownPipes }, add_tags: ['замер3'] },
+    ownPhones.map(phone => ({ Телефон: phone })),
   );
-  actor = user;
+  console.log('\n| Замер | Значение | Примечание |\n|---|---|---|\n' + out.join('\n'));
+} finally {
+  await crm.stop();
+  for (const ext of ['', '-wal', '-shm']) rmSync(work + ext, { force: true });
 }
-
-// 4. планы запросов поиска
-const plans = [];
-const probe = new Database(work, { readonly: true });
-probe.function('match_key', { deterministic: true }, v => v);
-probe.function('ru_lower', { deterministic: true }, v => v);
-for (const [name, sql] of Object.entries(LOOKUP_SQL)) {
-  const plan = probe
-    .prepare(`EXPLAIN QUERY PLAN ${sql}`)
-    .all({ keys: '[]', field: 1, pipelines: '[]' })
-    .map(r => r.detail)
-    .join(' | ');
-  plans.push(
-    `${name}: ${/SEARCH/.test(plan) && !/SCAN (c|v|d|deals|contacts|custom_field_values)\b/.test(plan) ? 'SEARCH' : 'ПЕРЕБОР'} (${plan})`,
-  );
-}
-console.log('\nПланы запросов поиска:\n' + plans.join('\n'));
-console.log('\n| Замер | Значение | Примечание |\n|---|---|---|\n' + out.join('\n'));
-server.close();
-process.exit(0);

@@ -8,6 +8,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { mkdirSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
+import { openCrm, startCrm } from './lib/crm.mjs';
 
 // гость-администратор допустим только в образе демо (собран с VITE_PUBLIC_DEMO=1, условие проверки безопасности):
 // в боевой сборке этот скрипт не запускается и ничего не создаёт
@@ -53,11 +54,10 @@ if (grouped.status !== 0) {
 }
 
 const innerPort = Number(process.env.DEMO_INNER_PORT) || 3111;
-process.env.DATABASE_PATH = dbPath;
-process.env.UPLOAD_DIR = join(folder, 'uploads');
-process.env.PORT = String(innerPort);
-process.env.HOST = '127.0.0.1';
-// все посетители — один демо-директор: пределы «на человека» (server/rate-limit.js) шире, иначе двое разом получают
+const uploads = join(folder, 'uploads');
+mkdirSync(uploads, { recursive: true });
+process.env.UPLOAD_DIR = uploads; // сюда же demo-comms.mjs кладёт файлы писем
+// все посетители — один демо-директор: пределы «на человека» шире, иначе двое разом получают
 // 429 и пустую доску (как в окне отчётов). Каждого посетителя по адресу и всё демо держит прослойка ниже
 process.env.RATE_LIMIT_BURST ||= '300';
 process.env.RATE_LIMIT_RPS ||= '60';
@@ -65,7 +65,8 @@ process.env.HEAVY_PER_CLIENT ||= '20';
 process.env.SEARCH_PER_CLIENT ||= '20';
 // приглашения гостей видны, как в обычной установке: кнопка «Пригласить гостя» и список ниже (создать нельзя — только GET)
 process.env.TODAY_CRM_GUESTS ||= '1';
-const { db } = await import('../server/index.js');
+// база наполняется до запуска CRM: программа — единственный, кто пишет в неё во время работы
+const db = openCrm(dbPath);
 
 // гость демо — администратор на чтение (директора должны видеть весь интерфейс, в том числе
 // настройки и фильтры администратора). Изменить ничего нельзя: прослойка пропускает только GET/HEAD,
@@ -185,8 +186,17 @@ db.prepare('INSERT INTO sessions (token_hash,user_id,expires_at) VALUES (?,?,?)'
       `всего с перепиской ${bulk.deals} из ${bulk.total} сделок (${bulk.rows} записей фона)`,
   );
 }
+db.close();
+const crm = await startCrm({ database: dbPath, uploads, port: innerPort });
+let stopping = false;
+// CRM остановилась — демо без неё бесполезно: выходим, Docker поднимет контейнер заново
+crm.exited.then(() => {
+  if (stopping) return;
+  console.error('Сервер CRM демо остановился');
+  process.exit(1);
+});
 const cookie = `today_session=${token}`;
-const base = `http://127.0.0.1:${innerPort}`;
+const base = crm.base;
 
 // предел запросов: на адрес 240 в минуту, на всё демо 3000 в минуту (Caddy на сервере без модуля rate_limit)
 const PER_IP = Number(process.env.DEMO_RATE_IP) || 240,
@@ -213,12 +223,13 @@ const send = (res, code, error, extra = {}) => {
   res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...extra });
   res.end(JSON.stringify({ error }));
 };
-const { DEMO_OFF } = await import('../server/comms/actions.js');
+// тот же текст, что у сервера: rust/crates/crm-core/src/records/comms.rs
+const DEMO_OFF = 'В демо звонки и отправка выключены';
 const COMMS_ACTION = /^\/api\/deals\/\d+\/(call|messages|communications\/\d+\/retry)$/;
 const proxy = createServer(async (req, res) => {
   try {
     if (limited(req)) return send(res, 429, 'Слишком много запросов, подождите минуту', { 'Retry-After': '60' });
-    // «Позвонить», «Написать», «Повторить»: сервер отвечает 403 с текстом демо сам (server/comms/actions.js), но тело
+    // «Позвонить», «Написать», «Повторить»: сервер отвечает 403 с текстом демо сам, но тело
     // запроса прослойка не пропускает, поэтому тот же ответ даёт она
     if (req.method === 'POST' && COMMS_ACTION.test(req.url.split('?')[0])) {
       req.resume();
@@ -259,9 +270,10 @@ proxy.listen(port, process.env.DEMO_HOST || '0.0.0.0', () =>
   console.log(`today CRM демо: порт ${port}, только просмотр, вымышленные данные`),
 );
 for (const signal of ['SIGINT', 'SIGTERM'])
-  process.once(signal, () => {
+  process.once(signal, async () => {
+    stopping = true;
     proxy.close();
-    db.close();
+    await crm.stop();
     rmSync(folder, { recursive: true, force: true });
     process.exit(0);
   });

@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 process.env.TZ = 'Europe/Moscow';
-const { taskGroup, parseDue } = await import('../src/phone-tasks.js');
+const { taskGroup, parseDue } = await import('../src/phone-tasks.ts');
 
 const utc = ms => new Date(ms).toISOString().replace('T', ' ').slice(0, 19);
 

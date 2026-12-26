@@ -1,13 +1,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { cookieClient, openServer } from './api-harness.mjs';
+import { roleForOld } from './crm-kit.mjs';
+import { planOf, sqlTrace } from './sql-trace.mjs';
 
 // чек-лист задачи: пункты отдельной таблицей, правят все, кто видит
 // задачу и имеет «Редактировать задачи»; ответ маршрутов — всегда весь чек-лист { items }
 test('today CRM: чек-лист задачи', async t => {
-  const { db, base, close } = await openServer('checklist');
+  const trace = sqlTrace();
+  const { db, base, close } = await openServer('checklist', trace.env);
   const request = cookieClient(base);
-  const { roleForOld } = await import('../server/access/migrate.js');
   const people = {};
   const as = name => request('/login', 'POST', { email: people[name].email, password: people[name].password });
   async function person(name, email, old) {
@@ -171,17 +173,18 @@ test('today CRM: чек-лист задачи', async t => {
     });
 
     await t.test('счётчик пунктов для списков', async () => {
-      const { checklistCountsSql } = await import('../server/task-checklist.js');
-      const row = db.prepare(`SELECT ${checklistCountsSql('t')} FROM tasks t WHERE t.id=?`).get(task.id);
-      assert.deepEqual({ ...row }, { checklist_total: 2, checklist_done: 2 });
-      const plan = db
-        .prepare(`EXPLAIN QUERY PLAN SELECT ${checklistCountsSql('t')} FROM tasks t WHERE t.id=?`)
-        .all(task.id)
-        .map(r => r.detail);
-      assert.ok(
-        plan.every(d => !/^SCAN ci\b/.test(d)),
-        'пункты считаются по индексу: ' + plan.join('; '),
-      );
+      let row;
+      const queries = await trace.during(async () => {
+        row = (await request('/tasks?state=all')).find(item => item.id === task.id);
+      });
+      assert.deepEqual([row.checklist_total, row.checklist_done], [2, 2]);
+      const plans = queries.filter(sql => /\btask_checklist_items\b/.test(sql)).map(sql => planOf(db, sql));
+      assert.ok(plans.length, 'счётчик не запрашивали');
+      for (const plan of plans)
+        assert.ok(
+          plan.every(d => !/^SCAN (ci|task_checklist_items)\b/.test(d)),
+          'пункты считаются по индексу: ' + plan.join('; '),
+        );
     });
 
     await t.test('задача удалена совсем — пункты тоже', async () => {

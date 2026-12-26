@@ -1,16 +1,17 @@
-import { temporaryDb } from './autoreply-test-db.js';
+// Автоответы мессенджера: правила, первое сообщение и ключевые слова, пределы и петля. Ответ сервер пишет отдельной
+// записью уже после ответа мостику
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { setImmediate as tick } from 'node:timers/promises';
 import { startApi, uniq } from './api-harness.mjs';
-import { settingsSections } from '../src/settings-sections.js';
-import { groupConversations } from '../src/comms-view.js';
+import { sleep, waitFor } from './comms-kit.mjs';
+import { settingsSections } from '../src/settings-sections.ts';
+import { groupConversations } from '../src/comms-view.ts';
+import { roleForRights } from './crm-kit.mjs';
+import { planOf, sqlTrace } from './sql-trace.mjs';
 
-const api = await startApi('comms-auto');
-assert.equal(api.db.name, temporaryDb());
-const { ACTIVE_RULES_SQL, AUTO_PER_MINUTE, MINUTE_SQL, OTHER_PLACE_SQL, DEAL_PRIOR_SQL, LEAD_PRIOR_SQL } =
-  await import('../server/comms/autoreply.js');
-const { messageInput, saveCommunication } = await import('../server/comms/api.js');
+const AUTO_PER_MINUTE = 30;
+const trace = sqlTrace();
+const api = await startApi('comms-auto', trace.env);
 const { admin, db, owner } = api;
 const stage = api.stages.find(s => s.kind === 'active');
 const path = '/settings/auto-replies';
@@ -46,7 +47,25 @@ const used = link =>
   db.prepare('SELECT sum(sent) FROM messenger_daily WHERE integration_id=?').pluck().get(link.id) || 0;
 beforeEach(() => db.exec('DELETE FROM autoreply_rules; DELETE FROM autoreply_state; DELETE FROM messenger_daily'));
 
-async function send(link, url, body, status = 201, method = 'POST') {
+// Автоответ пишет тот же писатель базы, что и запросы. Ждём, пока он возьмётся за правила подключения, и отправляем
+// пустую запись следом: когда на неё пришёл ответ, автоответ уже записан или отброшен
+let seen = 0;
+let log = [];
+const looked = () => {
+  const fresh = trace.take();
+  log.push(...fresh);
+  return (seen += fresh.filter(sql => sql.startsWith('SELECT 1 FROM autoreply_rules')).length);
+};
+async function answered(link, count) {
+  if (count) assert.ok(await waitFor(() => looked() >= count), 'сервер не проверил правила автоответа');
+  else await sleep(20);
+  await patch(link, 0, { status: 'read' }, 404);
+  looked();
+}
+const scheduled = (url, body, status) =>
+  url === 'messages' && status === 201 && body.direction === 'incoming' && body.peer && !body.history && !body.sent_at;
+
+async function post(link, url, body, status = 201, method = 'POST') {
   const res = await admin.raw('/v1/' + url, {
     method,
     headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + link.token },
@@ -54,7 +73,13 @@ async function send(link, url, body, status = 201, method = 'POST') {
   });
   const result = await res.json();
   assert.equal(res.status, status, JSON.stringify(result));
-  await tick();
+  return result;
+}
+async function send(link, url, body, status = 201, method = 'POST') {
+  trace.take();
+  seen = 0;
+  const result = await post(link, url, body, status, method);
+  if (method === 'POST') await answered(link, scheduled(url, body, status) ? 1 : 0);
   return result;
 }
 const incoming = (link, peer, fields = {}) => ({
@@ -67,11 +92,10 @@ const incoming = (link, peer, fields = {}) => ({
 });
 const receive = (peer, fields = {}, link = a, status = 201) =>
   send(link, 'messages', incoming(link, peer, fields), status);
-const patch = (link, id, fields, status = 200) => send(link, 'messages/' + id, fields, status, 'PATCH');
+const patch = (link, id, fields, status = 200) => post(link, 'messages/' + id, fields, status, 'PATCH');
 
 test('правила доступны по settings.integrations, по личному ключу только чтение', async () => {
   const { client, user } = await api.addMember('Сотрудник');
-  const { roleForRights } = await import('../server/access/migrate.js');
   await api.newClient().get(path, 401);
   await admin.patch('/users/' + user.id, { role_id: roleForRights(db, ['deals.edit', 'see.notes'], 'all') });
   const sees = async () => settingsSections(await client.get('/me')).some(([key]) => key === 'auto-replies');
@@ -348,14 +372,14 @@ test('выключенное правило, повторный вход, отк
   }
 });
 
-test('два входящих до следующего такта: только одно приветствие, затем час без ответов по словам', async () => {
+test('два входящих разом: только одно приветствие, затем час без ответов по словам', async () => {
   await create(first);
   await create(keywords);
-  const link = db.prepare('SELECT * FROM integration_links WHERE id=?').get(a.id);
   const peer = uniq('pair');
-  for (let i = 0; i < 2; i++) saveCommunication(db, link, messageInput(link, incoming(a, peer)));
-  assert.deepEqual(replies(peer), []);
-  await tick();
+  trace.take();
+  seen = 0;
+  await Promise.all([1, 2].map(() => post(a, 'messages', incoming(a, peer), 201)));
+  await answered(a, 2);
   await receive(peer);
   assert.deepEqual(
     replies(peer).map(r => r.body),
@@ -367,15 +391,11 @@ test('ошибка очереди после приёма откатывает �
   await create(first);
   const peer = uniq('fail');
   const oldEvent = latest()?.id;
-  const link = db.prepare('SELECT * FROM integration_links WHERE id=?').get(a.id);
-  const saved = saveCommunication(db, link, messageInput(link, incoming(a, peer)));
-  assert.ok(saved.created);
-  assert.deepEqual(replies(peer), []);
   db.exec(
     "CREATE TRIGGER fail_auto BEFORE INSERT ON webhook_events WHEN NEW.event_type='message.send' BEGIN SELECT RAISE(ABORT,'test'); END",
   );
   try {
-    await tick();
+    const saved = await receive(peer);
     assert.equal(row(saved.id).body, 'Счет');
     assert.deepEqual(replies(peer), []);
     assert.equal(used(a), 0);
@@ -388,19 +408,23 @@ test('ошибка очереди после приёма откатывает �
   }
 });
 
-test('планы поиска ограничены подключением, собеседником или интервалом отправок', () => {
-  for (const [sql, params, index] of [
-    [ACTIVE_RULES_SQL, [{ link: a.id }], 'idx_autoreply_link'],
-    [OTHER_PLACE_SQL, [{ conv_key: 'p', deal_id: 1, inbox_lead_id: null }], 'idx_comms_chats_conv'],
-    [DEAL_PRIOR_SQL, [{ conv_key: 'p', deal_id: 1, id: 10 }], 'idx_deal_communications_conv'],
-    [LEAD_PRIOR_SQL, [{ conv_key: 'p', inbox_lead_id: 1, id: 10 }], 'idx_deal_communications_inbox'],
-    [MINUTE_SQL, [a.id, Date.now()], 'idx_autoreply_minute'],
+test('планы поиска ограничены подключением, собеседником или интервалом отправок', async () => {
+  await create({ ...first, integration_id: a.id });
+  await create(keywords);
+  log = [];
+  await receive(uniq('plan'), { deal_id: deal });
+  await receive(uniq('plan'), { text: 'Привет' });
+  const queries = [...new Set(log)];
+  for (const [mark, index] of [
+    ['SELECT kind,keywords_json,text', 'idx_autoreply_link'],
+    ['SELECT 1 FROM comms_chats', 'idx_comms_chats_conv'],
+    ['SELECT 1 FROM deal_communications WHERE deal_id=', 'idx_deal_communications_conv'],
+    ['SELECT 1 FROM deal_communications WHERE inbox_lead_id=', 'idx_deal_communications_inbox'],
+    ['SELECT count(*) FROM autoreply_state', 'idx_autoreply_minute'],
   ]) {
-    const plan = db
-      .prepare('EXPLAIN QUERY PLAN ' + sql)
-      .all(...params)
-      .map(r => r.detail)
-      .join('\n');
+    const sql = queries.find(text => text.startsWith(mark));
+    assert.ok(sql, 'нет в журнале: ' + mark);
+    const plan = planOf(db, sql).join('\n');
     assert.match(plan, new RegExp('SEARCH .*' + index));
     assert.doesNotMatch(plan, /SCAN /);
   }

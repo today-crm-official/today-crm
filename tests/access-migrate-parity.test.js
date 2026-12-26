@@ -1,33 +1,17 @@
 // Сторож 5: после переноса нынешние сотрудники видят и умеют то же, что до него.
 // База в прежнем состоянии: сотрудники только со старыми столбцами (role, *_access, permissions_json), отметки переноса
-// нет. Ожидание «как раньше» считают прежние правила, перенесённые сюда из server/core.js и server/task-query.js
-// коммита 1273c7e (ownDeals, ownTasks, ownContacts, ownCompanies, allowed). Потом — перенос, как при запуске
-// (createDb), и ответы нового кода по HTTP: номера видимых сделок, задач, контактов и компаний в списках и 403 или нет
-// на создание, правку, удаление и выгрузку. Каждое расхождение обязано совпасть со строкой сухого прогона
-// (oldToRights(...).diffs) этого сотрудника — иначе это незамеченная потеря или расширение доступа.
+// нет. Ожидание «как раньше» считают прежние правила коммита 1273c7e (ownDeals, ownTasks, ownContacts, ownCompanies,
+// allowed), перенесённые сюда. Потом — перенос, как при запуске (today-crm-server --schema), и ответы по HTTP: номера
+// видимых сделок, задач, контактов и компаний в списках и 403 или нет на создание, правку, удаление и выгрузку.
+// Все отличия перечислены в тесте: любое другое — незамеченная потеря или расширение доступа.
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createHash, randomBytes } from 'node:crypto';
+import { openServer } from './api-harness.mjs';
+import { addLegacyColumns, createDb, sessionCookie } from './crm-kit.mjs';
 
-const dir = mkdtempSync(join(tmpdir(), 'today-crm-parity-'));
-const dbPath = join(dir, 'crm.db');
-process.env.DATABASE_PATH = dbPath;
-process.env.UPLOAD_DIR = join(dir, 'uploads');
-process.env.NODE_ENV = 'test';
-const { app, db } = await import('../server/index.js');
-const { createDb } = await import('../server/db.js');
-const { addLegacyColumns, oldToRights } = await import('../server/access/migrate.js');
-
-const server = app.listen(0, '127.0.0.1');
-await new Promise(resolve => server.once('listening', resolve));
-const base = `http://127.0.0.1:${server.address().port}/api`;
-after(() => {
-  server.close();
-  rmSync(dir, { recursive: true, force: true });
-});
+const { db, base, dir, close } = await openServer('parity');
+after(close);
 
 // --- прежние правила (1273c7e) ---
 const admin = u => u.role === 'admin';
@@ -172,10 +156,9 @@ const expected = u => ({
   can: Object.fromEntries(ACTIONS.map(([e, a]) => [`${e}.${a}`, oldAllowed(u, e, a)])),
 });
 const before = new Map(users.map(u => [u.id, expected(u)]));
-const diffs = new Map(users.map(u => [u.id, oldToRights(u).diffs]));
 
 // --- перенос, как при запуске новой версии; после него запуск удаляет прежние столбцы ---
-createDb(dbPath).close();
+createDb(join(dir, 'crm.db')).close();
 assert.ok(
   !db
     .prepare('PRAGMA table_info(users)')
@@ -183,15 +166,6 @@ assert.ok(
     .some(c => c.name === 'role'),
 );
 
-const sessionFor = userId => {
-  const token = randomBytes(32).toString('hex');
-  db.prepare('INSERT INTO sessions (token_hash,user_id,expires_at) VALUES (?,?,?)').run(
-    createHash('sha256').update(token).digest('hex'),
-    userId,
-    Date.now() + 6e5,
-  );
-  return `today_session=${token}`;
-};
 const call = async (cookie, method, path, body) => {
   const response = await fetch(base + path, {
     method,
@@ -230,7 +204,7 @@ const probe = (u, key) => {
   return ['GET', `/export/${plural}.csv`, undefined];
 };
 const actual = async u => {
-  const cookie = sessionFor(u.id);
+  const cookie = sessionCookie(db, u.id);
   const can = {};
   for (const [entity, action] of ACTIONS) {
     const [method, path, body] = probe(u, `${entity}.${action}`);
@@ -249,47 +223,18 @@ const actual = async u => {
   };
 };
 
-// какая строка сухого прогона объясняет расхождение
-const EXPLAINS = {
-  deals: () => false,
-  tasks: line => line.startsWith('задачи станут') || line.startsWith('задачи: видны'),
-  contacts: line => line.includes('без раздела «База»'),
-  companies: line => line.includes('без раздела «База»'),
-};
-const explainsRight = (key, line) => {
-  const [entity, action] = key.split('.');
-  return (
-    (entity === 'contact' || entity === 'company') &&
-    line.startsWith('контакты и компании: права различались') &&
-    line.includes(action)
-  );
-};
-
-test('перенос прав: каждый сотрудник видит и умеет то же, что до переноса, кроме строк сухого прогона', async () => {
-  const explained = [];
+test('перенос прав: каждый сотрудник видит и умеет то же, что до переноса, кроме известных отличий', async () => {
+  const changed = [];
   for (const u of users) {
     const was = before.get(u.id);
     const now = await actual(u);
-    const lines = diffs.get(u.id);
-    for (const key of ['deals', 'tasks', 'contacts', 'companies']) {
-      if (JSON.stringify(was[key]) === JSON.stringify(now[key])) continue;
-      assert.ok(
-        lines.some(EXPLAINS[key]),
-        `${u.name}: ${key} было ${JSON.stringify(was[key])}, стало ${JSON.stringify(now[key])}; в сухом прогоне: ${JSON.stringify(lines)}`,
-      );
-      explained.push(`${u.name}: ${key}`);
-    }
-    for (const key of Object.keys(was.can)) {
-      if (was.can[key] === now.can[key]) continue;
-      assert.ok(
-        lines.some(line => explainsRight(key, line)),
-        `${u.name}: ${key} было ${was.can[key]}, стало ${now.can[key]}; в сухом прогоне: ${JSON.stringify(lines)}`,
-      );
-      explained.push(`${u.name}: ${key}`);
-    }
+    for (const key of ['deals', 'tasks', 'contacts', 'companies'])
+      if (JSON.stringify(was[key]) !== JSON.stringify(now[key])) changed.push(`${u.name}: ${key}`);
+    for (const key of Object.keys(was.can)) if (was.can[key] !== now.can[key]) changed.push(`${u.name}: ${key}`);
   }
-  // расхождения настоящие и все объяснены: без них проверка соответствия ничего бы не проверила
-  assert.deepEqual(explained.sort(), [
+  // Задачи теперь видны по сделкам, а не отдельной настройкой. Без раздела «База» компании видны свои и связанные с
+  // видимыми сделками. У контактов и компаний одно право на двоих: берётся меньшее. Других отличий нет
+  assert.deepEqual(changed.sort(), [
     'Задачи свои: tasks',
     'Свои: company.export',
     'Свои: tasks',
@@ -297,9 +242,6 @@ test('перенос прав: каждый сотрудник видит и у�
     'Смешанный: company.edit',
     'Смешанный: tasks',
   ]);
-  // у кого строк сухого прогона нет, тот после переноса ровно как раньше
-  assert.deepEqual(diffs.get(users[0].id), []);
-  assert.deepEqual(diffs.get(users[1].id), []);
 });
 
 test('перенос прав: администратор видит всё, что засеяно', async () => {

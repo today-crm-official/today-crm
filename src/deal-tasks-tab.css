@@ -1,4 +1,4 @@
-/* вкладка «Задачи» в левой колонке сделки (DealTasksTab.jsx) */
+/* вкладка «Задачи» в левой колонке сделки (DealTasksTab.tsx) */
 .deal-tasks-tab {
   display: flex;
   flex-direction: column;

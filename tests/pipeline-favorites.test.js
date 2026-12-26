@@ -2,11 +2,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { cookieClient, openServer } from './api-harness.mjs';
+import { roleForOld } from './crm-kit.mjs';
 
 test('избранные воронки: свои у каждого, порядок отметки, архив и удаление воронки', async () => {
   const { db, base, close } = await openServer('pfav');
   const request = cookieClient(base);
-  const { roleForOld } = await import('../server/access/migrate.js');
   try {
     await request('/setup', 'POST', { name: 'Admin', email: 'admin@example.test', password: 'passphrase-for-tests' });
     const adminCookie = request.cookie;

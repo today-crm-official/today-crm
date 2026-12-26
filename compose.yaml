@@ -1,9 +1,10 @@
-# today CRM на своём сервере: docker compose up -d --build. CRM слушает только 127.0.0.1 — наружу её открывает
+# today CRM на своём сервере: docker compose up -d. CRM слушает только 127.0.0.1 — наружу её открывает
 # обратный прокси (Caddy, nginx) с HTTPS. Данные и копии — в томах today-crm-data и today-crm-backups.
+# Образ готовый, его собрал GitHub из тега выпуска: на сервере ничего не компилируется. Номер — тот же, что
+# в package.json. Собрать из исходников самому — compose.build.yaml.
 services:
   today-crm:
-    image: today-crm:local
-    build: .
+    image: ${TODAY_CRM_IMAGE:-ghcr.io/today-crm-official/today-crm:0.5.0}
     restart: unless-stopped
     ports:
       - '127.0.0.1:${TODAY_CRM_PORT:-3001}:3001'

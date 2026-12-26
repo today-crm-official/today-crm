@@ -1,28 +1,59 @@
-// Напоминание «Поддержать проект»: неделя, 1, 3, 6 месяцев, год, дальше каждые полгода
-import assert from 'node:assert/strict';
+// Напоминания у «Поддержать проект»: владельцу — через неделю, 1, 3, 6 месяцев, год и дальше каждые полгода; всем — один
+// раз «Расскажите о today CRM» через две недели. Сами отметки месяцев — rust/crates/crm-core/src/boot/reminders.rs.
 import { test } from 'node:test';
-import { isDue, lastMilestone } from '../server/donate-reminder.js';
+import assert from 'node:assert/strict';
+import { startServer } from './access-helpers.mjs';
 
-const installed = '2026-01-10 09:00:00';
-const at = s => new Date(s);
-const iso = d => d?.toISOString().slice(0, 10);
+const { db, call, owner, newUser, login } = await startServer('reminders');
+const DAY = 86_400_000;
+const ago = days => new Date(Date.now() - days * DAY).toISOString();
+const installed = days => db.prepare('UPDATE users SET created_at=?').run(ago(days).replace('T', ' ').slice(0, 19));
+const seen = (column, at) => db.prepare(`UPDATE users SET ${column}=?`).run(at);
+const ask = async (cookie, what) => {
+  const { status, body } = await call(cookie, 'GET', `/me/${what}-reminder`);
+  assert.equal(status, 200);
+  return body;
+};
 
-test('сроки напоминания: неделя, 1, 3, 6 мес., год, дальше каждые 6 мес.', () => {
-  assert.equal(lastMilestone(installed, at('2026-01-16T00:00:00Z')), null, 'первые 6 дней — тишина');
-  assert.equal(iso(lastMilestone(installed, at('2026-01-17T10:00:00Z'))), '2026-01-17');
-  assert.equal(iso(lastMilestone(installed, at('2026-02-11T00:00:00Z'))), '2026-02-10');
-  assert.equal(iso(lastMilestone(installed, at('2026-05-01T00:00:00Z'))), '2026-04-10');
-  assert.equal(iso(lastMilestone(installed, at('2026-12-01T00:00:00Z'))), '2026-07-10');
-  assert.equal(iso(lastMilestone(installed, at('2027-03-01T00:00:00Z'))), '2027-01-10');
-  assert.equal(iso(lastMilestone(installed, at('2027-08-01T00:00:00Z'))), '2027-07-10');
-  assert.equal(iso(lastMilestone(installed, at('2029-02-01T00:00:00Z'))), '2029-01-10');
+test('поддержать проект: первые 6 дней тишина, через неделю — цифра', async () => {
+  for (const [days, due] of [
+    [6, false],
+    [8, true],
+    [40, true],
+  ]) {
+    installed(days);
+    assert.equal((await ask(owner, 'donate')).due, due, `${days} дней`);
+  }
 });
 
-test('открыл раздел — цифра гаснет до следующего срока', () => {
-  const now = at('2026-02-20T00:00:00Z');
-  assert.equal(isDue(installed, '', now), true);
-  assert.equal(isDue(installed, '2026-02-15T12:00:00Z', now), false, 'видел после срока 10.02');
-  assert.equal(isDue(installed, '2026-02-01T12:00:00Z', now), true, 'видел до срока 10.02');
-  assert.equal(isDue(installed, '2026-02-15T12:00:00Z', at('2026-04-11T00:00:00Z')), true, 'наступил срок 3 месяцев');
-  assert.equal(isDue(null, '', now), false);
+test('открыл раздел — цифра гаснет до следующего срока', async () => {
+  // 100 дней назад: последний срок — 3 месяца, это 89–92-й день, то есть 8–11 дней назад
+  installed(100);
+  seen('donate_seen_at', ago(5));
+  assert.equal((await ask(owner, 'donate')).due, false, 'видел после срока');
+  seen('donate_seen_at', ago(20));
+  assert.deepEqual(await ask(owner, 'donate'), { due: true, months: 3, team: 1 }, 'видел до срока');
+  assert.ok((await call(owner, 'POST', '/me/donate-reminder/seen')).status < 300);
+  assert.equal((await ask(owner, 'donate')).due, false, 'раздел открыт');
+  // наступил следующий срок: установка на полгода раньше
+  installed(200);
+  seen('donate_seen_at', ago(100));
+  assert.equal((await ask(owner, 'donate')).months, 6);
+});
+
+test('рассказать о проекте: через 14 дней, один раз, у каждого своё', async () => {
+  const person = await login((await newUser()).email);
+  for (const [days, due] of [
+    [13, false],
+    [15, true],
+    [200, true],
+  ]) {
+    installed(days);
+    assert.deepEqual(await ask(person, 'share'), { due }, `${days} дней`);
+  }
+  assert.ok((await call(person, 'POST', '/me/share-reminder/seen')).status < 300);
+  assert.deepEqual(await ask(person, 'share'), { due: false }, 'открыл раздел — гаснет навсегда');
+  installed(900);
+  assert.deepEqual(await ask(person, 'share'), { due: false });
+  assert.deepEqual(await ask(owner, 'share'), { due: true }, 'у другого сотрудника — своё');
 });

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { emptyTaskFilter, matchTaskFilter, matchTaskState, periodOf } from '../src/task-filter.js';
+import { emptyTaskFilter, matchTaskFilter, matchTaskState, periodOf } from '../src/task-filter.ts';
 
 test('фильтр задач сочетает ответственного, тип, дату и просрочку', () => {
   const task = { owner_id: 7, task_type: 'Встреча', due_at: '2026-10-13T12:00:00.000Z', completed_at: null };
@@ -87,14 +87,14 @@ test('today CRM: «Дата» с мультивыбором — подходит
 });
 
 test('today CRM: плашки фильтра задач в строке поиска', async () => {
-  const { taskFilterChips } = await import('../src/task-filter.js');
+  const { taskFilterChips } = await import('../src/task-filter.ts');
   const ctx = {
     users: [
       { id: 1, name: 'Маша' },
       { id: 2, name: 'Павел' },
     ],
     pipelines: [
-      { id: 5, name: 'Атланты' },
+      { id: 5, name: 'Опт' },
       { id: 6, name: 'Форум' },
     ],
     types: ['Связаться', 'пинг'],
@@ -123,7 +123,7 @@ test('today CRM: плашки фильтра задач в строке поис
 });
 
 test('today CRM: счётчик задач сверху считает то же, что видно в списке', async () => {
-  const { visibleTasks } = await import('../src/task-filter.js');
+  const { visibleTasks } = await import('../src/task-filter.ts');
   const now = new Date('2026-11-22T12:00:00Z');
   const tasks = [
     { owner_id: 2, title: 'a', due_at: '2026-11-25T10:00:00Z' },
@@ -142,7 +142,7 @@ test('today CRM: счётчик задач сверху считает то же
 });
 
 test('today CRM: пустой список подсказывает вкладки, где по тем же фильтрам задачи есть', async () => {
-  const { emptyTaskHints, taskNoun } = await import('../src/task-filter.js');
+  const { emptyTaskHints, taskNoun } = await import('../src/task-filter.ts');
   const now = new Date('2026-11-22T12:00:00Z');
   const tasks = [
     { owner_id: 3, title: 'a', due_at: '2026-11-18T06:30:00Z', completed_at: '2026-11-19 08:00:00' },

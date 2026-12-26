@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 // today CRM: местная проба экрана «Переезд из ОМА». Только для машины разработчика.
-// НИКОГДА НЕ ДЛЯ БОЯ: отдельная точка входа, ничего в server/ её не подключает, Dockerfile её не копирует
+// НИКОГДА НЕ ДЛЯ БОЯ: отдельная точка входа, в образ CRM не попадает
 // (проверяет tests/migration-screen.test.js). Настоящий сервер поднимается на временной свежей базе в временной папке,
 // на свободном локальном порту (MIGRATION_DEMO_PORT, по умолчанию 5199); поддельная только ОМА (tests/fixtures/amo/fake-amo.mjs),
-// её подставляет clientFactory исполнителя. Владелец заводится сам, пароль случайный и печатается только в терминал.
+// её адрес сервер получает в MIGRATION_TEST_NET. Владелец заводится сам, пароль случайный и печатается только в терминал.
 //   node scripts/dev-migration-demo.mjs
 // В форме подключения: адрес https://agency.amocrm.ru, токен fake-token-for-tests.
 // Состояния включаются ссылками, пока демо запущено (после ссылки откроется настройка «Переезд из ОМА»):
@@ -14,9 +14,11 @@
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
-import { createServer } from 'node:http';
+import { createServer, request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { startCrm } from './lib/crm.mjs';
+import { freePort } from './lib/free-port.mjs';
 
 const root = resolve(import.meta.dirname, '..');
 if (process.env.NODE_ENV === 'production' || process.env.VITE_PUBLIC_DEMO === '1') {
@@ -38,18 +40,7 @@ if (process.env.DEMO_SKIP_BUILD !== '1' || !existsSync(join(root, 'dist/index.ht
 
 const port = Number(process.env.MIGRATION_DEMO_PORT) || 5199;
 const workDir = mkdtempSync(join(tmpdir(), 'today-migration-demo-'));
-Object.assign(process.env, {
-  DATABASE_PATH: join(workDir, 'demo.db'),
-  UPLOAD_DIR: join(workDir, 'uploads'),
-  // как в tests/access-helpers.mjs и scripts/demo.mjs: сервер сам не слушает порт и не заводит ночные задачи
-  NODE_ENV: 'test',
-  MIGRATION_PAUSE_MS: process.env.MIGRATION_PAUSE_MS || '1500',
-});
-
-const { app, db, migrationRunner } = await import('../server/index.js');
-const { setAmoClientFactory } = await import('../server/routes/migration.js');
-const { createAmoClient } = await import('../server/migration/amo-client.js');
-const { FAKE_BASE, FAKE_TOKEN, fakeAmoFetch, fakeLookup } = await import('../tests/fixtures/amo/fake-amo.mjs');
+const { FAKE_BASE, FAKE_TOKEN, fakeAmoFetch } = await import('../tests/fixtures/amo/fake-amo.mjs');
 
 // ── поддельная ОМА: сбои включаются ссылками ──
 const flags = { authOnce: false, exportFails: 0, delayMs: 350 };
@@ -64,27 +55,37 @@ const real = fakeAmoFetch(join(root, 'tests/fixtures/amo'), {
     return false;
   },
 });
-const fakeFetch = async (url, init) => {
-  const u = new URL(String(url));
+const fakeAmo = async (req, res) => {
+  req.resume();
+  const url = new URL(`https://${req.headers.host}${req.url}`);
   if (flags.delayMs) await wait(flags.delayMs);
   // 5xx на выдачу контактов: клиент повторяет шесть раз и сдаётся — выгрузка встаёт, повтор проходит
-  if (flags.exportFails > 0 && u.pathname === '/api/v4/contacts') {
+  if (flags.exportFails > 0 && url.pathname === '/api/v4/contacts') {
     flags.exportFails -= 1;
-    return new Response('down', { status: 500 });
+    return res.writeHead(500).end('down');
   }
-  return real(url, init);
+  const { authorization } = req.headers;
+  const reply = await real(url.href, { headers: authorization ? { Authorization: authorization } : {} });
+  res.writeHead(reply.status, Object.fromEntries(reply.headers)).end(Buffer.from(await reply.arrayBuffer()));
 };
-setAmoClientFactory(o =>
-  createAmoClient({
-    ...o,
-    fetchImpl: (url, init) => fakeFetch(url, { ...init, signal: o.signal ?? init?.signal }),
-    lookup: fakeLookup,
-    // паузы повторов короткие: проба не должна ждать минуту
-    sleep: ms => wait(Math.min(ms, 30)),
-  }),
-);
+const amo = createServer((req, res) => fakeAmo(req, res).catch(() => res.destroy()));
+await new Promise(done => amo.listen(0, '127.0.0.1', done));
 
-// ── сервер: наш обработчик ссылок состояния, остальное — настоящее приложение ──
+// ── сервер CRM: вместо узлов источника он обращается к поддельной ОМА. Это умеет только NODE_ENV=test и только
+// для адреса этой машины; паузы между повторами он при этом не ждёт ──
+const crm = await startCrm({
+  database: join(workDir, 'demo.db'),
+  uploads: join(workDir, 'uploads'),
+  port: await freePort(),
+  stdio: 'ignore',
+  env: {
+    NODE_ENV: 'test',
+    MIGRATION_PAUSE_MS: process.env.MIGRATION_PAUSE_MS || '1500',
+    MIGRATION_TEST_NET: JSON.stringify({ origin: `127.0.0.1:${amo.address().port}`, skip_pauses: true }),
+  },
+});
+
+// ── снаружи: наш обработчик ссылок состояния, остальное уходит в CRM как есть ──
 const server = createServer((req, res) => {
   const url = new URL(req.url, 'http://localhost');
   if (url.pathname === '/__demo/amo') {
@@ -98,7 +99,13 @@ const server = createServer((req, res) => {
     res.end();
     return;
   }
-  app(req, res);
+  const inner = request(crm.base + req.url, { method: req.method, headers: req.headers }, reply => {
+    res.writeHead(reply.statusCode, reply.headers);
+    reply.pipe(res);
+  });
+  inner.on('error', () => res.destroy());
+  res.on('close', () => inner.destroy());
+  req.pipe(inner);
 });
 await new Promise((done, fail) => {
   server.once('error', fail);
@@ -145,10 +152,11 @@ console.log(`
   ${base}/__demo/amo?mode=ok        без сбоев;  mode=fast / mode=slow: скорость
 Остановить: Ctrl+C. Временная папка ${workDir} удаляется при выходе.`);
 
-const stop = () => {
-  migrationRunner.stop();
+const stop = async () => {
+  server.closeAllConnections();
   server.close();
-  db.close?.();
+  await crm.stop();
+  amo.close();
   rmSync(workDir, { recursive: true, force: true });
   process.exit(0);
 };

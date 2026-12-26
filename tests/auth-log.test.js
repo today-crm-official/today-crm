@@ -1,49 +1,43 @@
-// Журнал неудачных входов для fail2ban (server/auth-log.js, docs/admin/fail2ban.md, contrib/fail2ban/): одна строка
+// Журнал неудачных входов для fail2ban (docs/admin/fail2ban.md, contrib/fail2ban/): одна строка
 // «today-crm: auth_fail ip=<адрес> where=login|invite|setup» на неудачу входа, приглашения и первой настройки, без
 // почты; успешный вход строку не пишет. Строка — в stdout и, при AUTH_LOG_FILE, в файл с отметкой времени ISO.
 // Фильтр fail2ban из поставки разбирает строки файла: та же регулярка проверяется здесь.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, existsSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { startServer } from './access-helpers.mjs';
 
 const logDir = mkdtempSync(join(tmpdir(), 'today-crm-auth-log-'));
 // папки ещё нет: CRM создаёт её сама
 const logFile = join(logDir, 'nested', 'auth.log');
-process.env.AUTH_LOG_FILE = logFile;
-process.env.TODAY_CRM_GUESTS = '1';
-const { startServer } = await import('./access-helpers.mjs');
-const t = await startServer('auth-log');
-const { call, owner } = t;
-const { cleanIp, authFailLine } = await import('../server/auth-log.js');
-const { loginFailures } = await import('../server/core.js');
+const t = await startServer('auth-log', { AUTH_LOG_FILE: logFile, TODAY_CRM_GUESTS: '1' });
+const { call, owner, output } = t;
 
-// строки stdout, которые CRM напишет за время fn
+// строки auth_fail, которые CRM напишет в вывод за время fn. Вывод — канал: строка приходит чуть позже ответа, поэтому
+// ждём число строк в файле, он пишется тем же вызовом
+const printed = () =>
+  output()
+    .split('\n')
+    .filter(line => line.includes('auth_fail'));
 async function stdoutOf(fn) {
-  const lines = [];
-  const original = console.log;
-  console.log = (...args) => {
-    lines.push(args.join(' '));
-  };
-  try {
-    await fn();
-  } finally {
-    console.log = original;
-  }
-  return lines.filter(line => line.includes('auth_fail'));
+  const before = printed().length;
+  await fn();
+  for (let i = 0; i < 100 && printed().length < fileLines().length; i++) await sleep(10);
+  return printed().slice(before);
 }
 const fileLines = () => (existsSync(logFile) ? readFileSync(logFile, 'utf8').split('\n').filter(Boolean) : []);
 // файл дописывается без ожидания запроса: ждём нужное число строк
 async function waitLines(count) {
-  for (let i = 0; i < 100 && fileLines().length < count; i++) await new Promise(resolve => setTimeout(resolve, 10));
+  for (let i = 0; i < 100 && fileLines().length < count; i++) await sleep(10);
   return fileLines();
 }
 const LINE = /^today-crm: auth_fail ip=(\S+) where=(login|invite|setup)$/;
 
 test('неудачный вход — строка login без почты; успешный — ни строки', async () => {
-  loginFailures.clear();
   const secret = 'tainaya-pochta@example.test';
   const failed = await stdoutOf(async () => {
     assert.equal((await call('', 'POST', '/login', { email: secret, password: 'wrong-password' })).status, 401);
@@ -67,11 +61,9 @@ test('неудачный вход — строка login без почты; ус
     );
   });
   assert.deepEqual(ok, [], 'успешный вход строку не пишет');
-  loginFailures.clear();
 });
 
 test('неверная ссылка приглашения и повторная настройка — строки invite и setup', async () => {
-  loginFailures.clear();
   const lines = await stdoutOf(async () => {
     assert.equal((await call('', 'GET', `/invite/${randomBytes(32).toString('base64url')}`)).status, 404);
     assert.equal((await call('', 'POST', '/invite/short', { name: 'Г', email: 'g@example.test' })).status, 404);
@@ -111,7 +103,6 @@ test('неверная ссылка приглашения и повторная
   });
   assert.equal(taken.length, 1);
   assert.equal(taken[0], 'today-crm: auth_fail ip=127.0.0.1 where=invite');
-  loginFailures.clear();
 });
 
 test('AUTH_LOG_FILE: строки с отметкой времени ISO, папка создаётся сама; фильтр fail2ban их разбирает', async () => {
@@ -143,13 +134,4 @@ test('AUTH_LOG_FILE: строки с отметкой времени ISO, пап
     assert.match(jail, setting);
   assert.match(jail, /journalmatch\s*=\s*CONTAINER_NAME=today-crm/);
   rmSync(logDir, { recursive: true, force: true });
-});
-
-test('адрес в строке: IPv4, IPv6, «::ffff:» снимается; подделка и пусто — «-», фильтр её не разберёт', () => {
-  assert.equal(cleanIp('203.0.113.7'), '203.0.113.7');
-  assert.equal(cleanIp('::ffff:203.0.113.7'), '203.0.113.7');
-  assert.equal(cleanIp('2001:DB8::1'), '2001:db8::1');
-  for (const bad of ['', undefined, null, '1.2.3.4 where=login', 'evil.example', '1.2.3.4\nx', 'a'.repeat(50)])
-    assert.equal(cleanIp(bad), '-', String(bad));
-  assert.equal(authFailLine('1.2.3.4 x', 'login'), 'today-crm: auth_fail ip=- where=login');
 });

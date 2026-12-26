@@ -1,80 +1,18 @@
-// окно «Отчётов» для промо-сайта (server/embed.js, src/EmbedReports.jsx): встраивание разрешено только этой странице,
-// только в демо и только заданным сайтам; остальные страницы — frame-ancestors 'none'
+// Окно «Отчётов» для промо-сайта: свой контейнер, свои настройки и данные. Кому страница /embed/reports разрешает себя
+// встроить — rust/crates/crm-server/src/files/tests.rs (embed_requires_valid_sites_and_its_own_page, embed_sites_like_node)
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import Database from 'better-sqlite3';
-import express from 'express';
-import { embedAncestors, registerEmbedRoutes } from '../server/embed.js';
-
-const CSP = "default-src 'self'; object-src 'none'; frame-ancestors 'none'";
-const SITES = 'https://crm.example.com https://crm-test.example.com';
-
-test('today CRM: список сайтов окна — только https-адреса без пути', () => {
-  assert.equal(embedAncestors(SITES), SITES);
-  assert.equal(embedAncestors('https://a.ru,https://a.ru'), 'https://a.ru');
-  for (const bad of ['', '*', "'self'", 'http://a.ru', 'https://a.ru/x', 'https://a.ru; script-src *', 'https://*.ru'])
-    assert.equal(embedAncestors(bad), null, bad);
-});
-
-async function serve(env) {
-  const dir = mkdtempSync(join(tmpdir(), 'today-embed-'));
-  const file = join(dir, 'embed-reports.html');
-  writeFileSync(file, '<!doctype html><title>окно</title>');
-  const app = express();
-  app.use((_req, res, next) => (res.set('Content-Security-Policy', CSP), next()));
-  const on = registerEmbedRoutes(app, { csp: CSP, cspHeader: 'Content-Security-Policy', file, env });
-  app.get('/{*path}', (_req, res) => res.send('приложение'));
-  const server = app.listen(0);
-  await new Promise(resolve => server.once('listening', resolve));
-  const base = `http://127.0.0.1:${server.address().port}`;
-  return {
-    on,
-    get: path => fetch(base + path),
-    close: () => (server.close(), rmSync(dir, { recursive: true, force: true })),
-  };
-}
-
-test('today CRM: /embed/reports в демо встраивается только на промо-сайт, остальное — нигде', async () => {
-  const s = await serve({ VITE_PUBLIC_DEMO: '1', TODAY_CRM_EMBED_ANCESTORS: SITES });
-  try {
-    assert.equal(s.on, true);
-    const page = await s.get('/embed/reports');
-    assert.equal(page.status, 200);
-    assert.match(page.headers.get('content-security-policy'), new RegExp(`frame-ancestors ${SITES}$`));
-    assert.equal(page.headers.get('cache-control'), 'no-cache');
-    for (const path of ['/', '/reports', '/embed/reports/x', '/embed-reports.html'])
-      assert.match((await s.get(path)).headers.get('content-security-policy'), /frame-ancestors 'none'$/, path);
-  } finally {
-    s.close();
-  }
-});
-
-test('today CRM: вне демо и без списка сайтов страницы окна нет', async () => {
-  for (const env of [
-    { TODAY_CRM_EMBED_ANCESTORS: SITES },
-    { VITE_PUBLIC_DEMO: '1' },
-    { VITE_PUBLIC_DEMO: '1', TODAY_CRM_EMBED_ANCESTORS: '*' },
-  ]) {
-    const s = await serve(env);
-    try {
-      assert.equal(s.on, false);
-      assert.match((await s.get('/embed/reports')).headers.get('content-security-policy'), /frame-ancestors 'none'$/);
-    } finally {
-      s.close();
-    }
-  }
-});
+import Database from '../scripts/lib/sqlite.mjs';
 
 test('today CRM: окно отчётов — свой контейнер: встраивание только на промо-сайт, наружу только чтение отчётов', () => {
   const win = readFileSync('scripts/reports-window.mjs', 'utf8'),
-    start = win.indexOf('new Worker(');
-  // сервер CRM — в потоках, по одному на язык: настройки задаются до первого потока
+    start = win.indexOf('await startCrm(');
+  // программа CRM — по одной на язык: настройки задаются до первого запуска
   assert.ok(start > 0);
-  assert.ok(readFileSync('scripts/reports-window-worker.mjs', 'utf8').includes("import('../server/index.js')"));
   // адреса сайтов задаёт выкладка, в коде их нет: без переменной окно никуда не встраивается
   assert.ok(!win.includes('TODAY_CRM_EMBED_ANCESTORS ||='));
   for (const name of ['RATE_LIMIT_BURST', 'RATE_LIMIT_RPS', 'HEAVY_PER_CLIENT'])

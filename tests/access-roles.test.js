@@ -2,24 +2,11 @@
 // каждое правило защиты от повышения прав — свой тест.
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { openServer } from './api-harness.mjs';
+import { newKeyToken, sha256, keyPrefix } from './crm-kit.mjs';
 
-const dir = mkdtempSync(join(tmpdir(), 'today-crm-roles-'));
-process.env.DATABASE_PATH = join(dir, 'crm.db');
-process.env.UPLOAD_DIR = join(dir, 'uploads');
-process.env.NODE_ENV = 'test';
-const { app, db } = await import('../server/index.js');
-const { newKeyToken, sha256, keyPrefix } = await import('../server/integrations/api-keys.js');
-
-const server = app.listen(0, '127.0.0.1');
-await new Promise(resolve => server.once('listening', resolve));
-const base = `http://127.0.0.1:${server.address().port}/api`;
-after(() => {
-  server.close();
-  rmSync(dir, { recursive: true, force: true });
-});
+const { db, base, close } = await openServer('roles');
+after(close);
 
 const DENIED = { error: 'Нет прав на это действие' };
 const call = async (cookie, method, path, body, headers = {}) => {

@@ -3,6 +3,7 @@
 .env*
 node_modules/
 connectors/*/node_modules/
+connectors/telegram/dist/
 dist/
 data/
 uploads/
@@ -17,3 +18,8 @@ playwright.config.js
 playwright-report/
 test-results/
 scripts/e2e-*.mjs
+scripts/dev-*.mjs
+# сборка Rust на машине разработчика
+rust/target/*
+!rust/target/linux-*
+rust/**/*.md

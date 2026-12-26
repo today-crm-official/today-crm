@@ -5,7 +5,8 @@
 set -euo pipefail
 exec >>/var/log/today-crm-backup.log 2>&1
 echo "$(date -Is) старт"
-if docker exec today-crm node scripts/backup.mjs create /app/backups; then
+# После отката на прежний выпуск в контейнере снова образ с Node, поэтому смотрим, какая команда есть
+if docker exec today-crm sh -c 'command -v today-crm-server >/dev/null && exec today-crm-server backup create /app/backups; exec node scripts/backup.mjs create /app/backups'; then
   echo "$(date -Is) копия готова"
 else
   echo "$(date -Is) ОШИБКА копии"

@@ -1,4 +1,4 @@
-/* today CRM: плашка с цифрой при наведении на график и анимация построения (src/chart-motion.js) */
+/* today CRM: плашка с цифрой при наведении на график и анимация построения (src/chart-motion.ts) */
 
 /* плашка: цифра крупно и жирно, подпись мельче; тёмная, как подсказки на кнопках */
 .chart-tip {
@@ -61,7 +61,7 @@
     filter 0.15s;
 }
 
-/* построение при первом показе: класс chart-motion ставит src/chart-motion.js, только если движение разрешено */
+/* построение при первом показе: класс chart-motion ставит src/chart-motion.ts, только если движение разрешено */
 .chart-motion [data-chart]:not(.is-revealed) [data-chart-bar] {
   transform: scaleX(0);
 }

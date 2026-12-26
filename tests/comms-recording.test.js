@@ -4,20 +4,19 @@
 // сама запрашивает адрес (проверка при каждом запросе, без перенаправлений), отдаёт поток с Range, без кэша, с пределом
 // 50 МБ и пределом потоков: 2 на сотрудника (429) и 20 на всю CRM (503). Демо-записи demo:<файл> — только в образе демо.
 // Внешний сервис — createServer из node:http, как в tests/webhook-worker.test.js
-import { mock, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import dns from 'node:dns';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after } from 'node:test';
 import { startApi, uniq } from './api-harness.mjs';
+import { enter, listen, waitFor, withServer } from './comms-kit.mjs';
+import { oldToRights, roleForRights } from './crm-kit.mjs';
 
-// сервис записи слушает 127.0.0.1: тест разрешает этот адрес и имя media.test списком записи и вложений (только для
+// сервис записи слушает 127.0.0.1: тест разрешает этот адрес и имя localhost списком записи и вложений (только для
 // тестов; список вебхуков сюда не действует — отдельный тест ниже)
-const MEDIA_HOSTS = '127.0.0.1,media.test';
-process.env.TODAY_CRM_COMMS_MEDIA_ALLOWED_HOSTS = MEDIA_HOSTS;
+process.env.TODAY_CRM_COMMS_MEDIA_ALLOWED_HOSTS = '127.0.0.1,localhost';
 // демо-записи: своя папка теста вместо deploy/demo/recordings/
 const demoDir = mkdtempSync(join(tmpdir(), 'today-crm-demo-recordings-'));
 const DEMO_BYTES = Buffer.alloc(300, 7);
@@ -29,14 +28,13 @@ after(() => rmSync(demoDir, { recursive: true, force: true }));
 const api = await startApi('comms-recording');
 const { db, admin, stages, owner } = api;
 const activeStage = stages.find(stage => stage.kind === 'active');
-const { oldToRights, roleForRights } = await import('../server/access/migrate.js');
 
 // --- внешний сервис ---
 const AUDIO = Buffer.from(Array.from({ length: 1000 }, (_, i) => i % 251));
 const MB = 1024 * 1024;
 const seen = []; // запросы к сервису: путь и заголовки
 const held = []; // ответы сервиса, которые держит тест
-const upstream = createServer((req, res) => {
+const port = await listen((req, res) => {
   seen.push({ url: req.url, headers: req.headers });
   const path = req.url.split('?')[0];
   if (path === '/rec.mp3' || path === '/file.bin') {
@@ -88,6 +86,8 @@ const upstream = createServer((req, res) => {
     res.on('close', () => (upstreamHuge.closed = true));
     return pump();
   }
+  // принял запрос и молчит
+  if (path === '/silent') return void held.push(res);
   if (path === '/hold') {
     res.writeHead(200, { 'Content-Type': 'audio/mpeg' });
     res.write(Buffer.alloc(16, 1));
@@ -98,19 +98,7 @@ const upstream = createServer((req, res) => {
   res.end();
 });
 const upstreamHuge = { closed: true };
-const port = await new Promise(ready => upstream.listen(0, '127.0.0.1', () => ready(upstream.address().port)));
-after(async () => {
-  for (const res of held) res.destroy();
-  upstream.closeAllConnections();
-  await new Promise(closed => upstream.close(closed));
-});
 const at = path => `http://127.0.0.1:${port}${path}`;
-
-const sleep = ms => new Promise(wake => setTimeout(wake, ms));
-async function waitFor(check, ms = 3000) {
-  for (const deadline = Date.now() + ms; Date.now() < deadline; await sleep(20)) if (await check()) return true;
-  return false;
-}
 
 // --- данные ---
 const MEMBER_RIGHTS = oldToRights({
@@ -132,7 +120,7 @@ async function member(name, { drop = [], scope = 'all' } = {}) {
   const user = await admin.post('/users', { name, ...credentials, role_id: roleId }, 201);
   const client = api.newClient();
   await client.logIn(credentials);
-  return { user, client };
+  return { user, client, credentials };
 }
 
 function newDeal(ownerId = owner.id) {
@@ -305,16 +293,8 @@ test('невидимая сделка, чужая заявка, нет запи�
   assert.equal((await api.newClient().raw(recording(hidden))).status, 401);
 });
 
-test('имя резолвится в 127.0.0.1 — отказ без соединения; частный адрес в базе — отказ', async () => {
-  const lookup = mock.method(dns.promises, 'lookup', async () => [{ address: '127.0.0.1', family: 4 }]);
-  try {
-    const call = comm({ deal: newDeal(), recording: 'https://records.example.com/rec.mp3' });
-    const reply = await get(full.client, recording(call));
-    assert.equal(reply.status, 502);
-    assert.equal(lookup.mock.callCount() > 0, true, 'имя проверено при запросе');
-  } finally {
-    lookup.mock.restore();
-  }
+// имя, которое DNS ведёт на внутренний адрес, — rust/crates/crm-server/src/hooks.rs (resolved_address_is_checked)
+test('частный адрес в базе — отказ без соединения', async () => {
   const before = seen.length;
   for (const url of ['https://10.0.0.5/rec.mp3', 'http://records.example.com/rec.mp3', 'ftp://x/y', 'не адрес']) {
     const call = comm({ deal: newDeal(), recording: url });
@@ -445,27 +425,22 @@ test('демо-запись demo:<файл> — только при VITE_PUBLIC_
     `/deals/${db.prepare('SELECT deal_id FROM deal_communications WHERE id=?').get(call).deal_id}`,
   );
   assert.equal(card.communications.find(row => row.id === call).has_recording, true);
-  const previous = process.env.VITE_PUBLIC_DEMO;
-  try {
-    delete process.env.VITE_PUBLIC_DEMO;
-    assert.equal((await get(full.client, recording(call))).status, 404);
-    process.env.VITE_PUBLIC_DEMO = '1';
-    const reply = await get(full.client, recording(call), { Range: 'bytes=0-99' });
+  assert.equal((await get(full.client, recording(call))).status, 404);
+  await withServer({ VITE_PUBLIC_DEMO: '1' }, async base => {
+    const viewer = await enter(base, full.credentials);
+    const reply = await get(viewer, recording(call), { Range: 'bytes=0-99' });
     assert.equal(reply.status, 206);
     assert.equal((await reply.arrayBuffer()).byteLength, 100);
     assert.equal(reply.headers.get('cache-control'), 'no-store');
-    const whole = await get(full.client, recording(call));
+    const whole = await get(viewer, recording(call));
     assert.deepEqual(Buffer.from(await whole.arrayBuffer()), DEMO_BYTES);
     for (const name of ['../crm.db', 'notes.txt', 'missing.mp3', '.hidden.mp3', 'demo-call-1.mp3/..', '']) {
       const other = comm({ deal: newDeal(), recording: `demo:${name}` });
-      assert.equal((await get(full.client, recording(other))).status, 404, name);
+      assert.equal((await get(viewer, recording(other))).status, 404, name);
     }
     // права те же
-    assert.equal((await get(noDetails.client, recording(call))).status, 404);
-  } finally {
-    if (previous === undefined) delete process.env.VITE_PUBLIC_DEMO;
-    else process.env.VITE_PUBLIC_DEMO = previous;
-  }
+    assert.equal((await get(await enter(base, noDetails.credentials), recording(call))).status, 404);
+  });
 });
 
 test('адреса сервиса нет ни в одном ответе: лента, история, журнал, поиск, «Входящие» и MCP', async () => {
@@ -514,38 +489,24 @@ test('адреса сервиса нет ни в одном ответе: лен
   }
 });
 
-// переменные окружения на время теста
-async function withEnv(values, run) {
-  const before = Object.fromEntries(Object.keys(values).map(key => [key, process.env[key]]));
-  for (const [key, value] of Object.entries(values))
-    if (value === undefined) delete process.env[key];
-    else process.env[key] = value;
-  try {
-    return await run();
-  } finally {
-    for (const [key, value] of Object.entries(before))
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-  }
-}
-
 test('список вебхуков не открывает запись: 127.0.0.1 при ALLOW_LOCAL_WEBHOOKS и WEBHOOK_ALLOWED_HOSTS — 502', async () => {
   const call = comm({ deal: newDeal(), recording: at('/rec.mp3') });
   const before = seen.length;
-  await withEnv(
+  await withServer(
     {
       TODAY_CRM_COMMS_MEDIA_ALLOWED_HOSTS: undefined,
       TODAY_CRM_ALLOW_LOCAL_WEBHOOKS: '1',
       TODAY_CRM_WEBHOOK_ALLOWED_HOSTS: '127.0.0.1',
     },
-    async () => {
-      assert.equal((await get(full.client, recording(call))).status, 502);
+    async base => {
+      const viewer = await enter(base, full.credentials);
+      assert.equal((await get(viewer, recording(call))).status, 502);
       const message = comm({
         deal: newDeal(),
         kind: 'message',
         files: [{ url: at('/file.bin'), name: 'a', mime: '' }],
       });
-      assert.equal((await get(full.client, file(message, 0))).status, 502);
+      assert.equal((await get(viewer, file(message, 0))).status, 502);
     },
   );
   assert.equal(seen.length, before, 'внутренний адрес не запрашивался');
@@ -569,18 +530,14 @@ test('HEAD: заголовки без тела, соединение с серв
   assert.equal((await get(full.client, recording(whole))).status, 200);
 });
 
-test('DNS не ответил за OUTBOUND_TIMEOUT_MS — 504, место потока свободно', { timeout: 20000 }, async () => {
-  const user = await member('Ждёт DNS');
-  const lookup = mock.method(dns.promises, 'lookup', () => new Promise(() => {}));
-  try {
-    const call = comm({ deal: newDeal(), recording: 'https://slow-dns.example.com/rec.mp3' });
-    const started = Date.now();
-    const [first, second] = await Promise.all([get(user.client, recording(call)), get(user.client, recording(call))]);
-    assert.deepEqual([first.status, second.status], [504, 504]);
-    assert.ok(Date.now() - started < 9000, 'ответ к пределу ожидания');
-  } finally {
-    lookup.mock.restore();
-  }
+test('сервис не ответил за 5 с — 504, место потока свободно', { timeout: 20000 }, async () => {
+  const user = await member('Ждёт сервис');
+  const call = comm({ deal: newDeal(), recording: at('/silent') });
+  const started = Date.now();
+  const [first, second] = await Promise.all([get(user.client, recording(call)), get(user.client, recording(call))]);
+  assert.deepEqual([first.status, second.status], [504, 504]);
+  assert.ok(Date.now() - started < 9000, 'ответ к пределу ожидания');
+  for (const res of held.splice(0)) res.destroy();
   // оба места отпущены: снова два потока
   const fresh = comm({ deal: newDeal(), recording: at('/rec.mp3') });
   const replies = await Promise.all([get(user.client, recording(fresh)), get(user.client, recording(fresh))]);
@@ -590,26 +547,11 @@ test('DNS не ответил за OUTBOUND_TIMEOUT_MS — 504, место по�
   );
 });
 
-test('соединение — ровно на проверенный адрес: второй ответ DNS в том же запросе не используется', async () => {
-  let fresh = true;
-  const lookup = mock.method(dns.promises, 'lookup', async () => {
-    // первый ответ — сервис теста, дальше — другой адрес (смена адреса имени между проверкой и соединением)
-    const address = fresh ? '127.0.0.1' : '192.0.2.1';
-    fresh = false;
-    return [{ address, family: 4 }];
-  });
-  try {
-    const call = comm({ deal: newDeal(), recording: `http://media.test:${port}/rec.mp3?pin=1` });
-    for (let i = 0; i < 2; i++) {
-      fresh = true;
-      const reply = await get(full.client, recording(call));
-      assert.equal(reply.status, 200);
-      assert.deepEqual(Buffer.from(await reply.arrayBuffer()), AUDIO);
-      assert.equal(seen.at(-1).url, '/rec.mp3?pin=1');
-      assert.equal(seen.at(-1).headers.host, `media.test:${port}`);
-    }
-    assert.equal(lookup.mock.callCount(), 2, 'одно обращение к DNS на запрос');
-  } finally {
-    lookup.mock.restore();
-  }
+test('адрес с именем: сервису уходит имя с портом и весь путь', async () => {
+  const call = comm({ deal: newDeal(), recording: `http://localhost:${port}/rec.mp3?pin=1` });
+  const reply = await get(full.client, recording(call));
+  assert.equal(reply.status, 200);
+  assert.deepEqual(Buffer.from(await reply.arrayBuffer()), AUDIO);
+  assert.equal(seen.at(-1).url, '/rec.mp3?pin=1');
+  assert.equal(seen.at(-1).headers.host, `localhost:${port}`);
 });

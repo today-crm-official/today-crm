@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { parseRoute, pathForDeal, pathForEntity, pathForView } from '../src/route.js';
+import { parseRoute, pathForDeal, pathForEntity, pathForView } from '../src/route.ts';
 
 test('адреса, которыми делятся, открывают карточки и разделы', () => {
   const parsed = [

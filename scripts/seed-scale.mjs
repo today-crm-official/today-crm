@@ -15,10 +15,8 @@
 // Сделки, задачи и контакты раздаются этим сотрудникам. Генератор случайных чисел свой: база одинаковая при каждом
 // запуске, замеры сравнимы.
 import { randomBytes, scryptSync } from 'node:crypto';
-import { createDb } from '../server/db.js';
-import { TEMPLATES, roleForOld } from '../server/access/migrate.js';
-import { createSearchIndex } from '../server/search-index.js';
-import { backfillConvKeys } from '../server/comms/thread-key.js';
+import { openCrm } from './lib/crm.mjs';
+import { builtinRole, namedRole, staffRole } from './lib/roles.mjs';
 
 const args = process.argv.slice(2);
 const path = args.find(a => !a.startsWith('--') && !/^\d+$/.test(a));
@@ -31,7 +29,7 @@ if (!path) {
   process.exit(1);
 }
 process.env.DATABASE_PATH = path;
-const db = createDb(path);
+const db = openCrm(path);
 const nDeals = opt('deals', 50000),
   nContacts = opt('contacts', Math.round(nDeals * 0.95)),
   nCompanies = opt('companies', Math.round(nDeals * 0.95)),
@@ -84,34 +82,31 @@ db.transaction(() => {
       db.prepare('INSERT OR IGNORE INTO user_groups (name) VALUES (?)').run(name);
       return db.prepare('SELECT id FROM user_groups WHERE name=?').pluck().get(name);
     };
-    const leadRole = db.prepare("SELECT id FROM roles WHERE builtin='lead'").pluck().get();
+    const leadRole = builtinRole(db, 'lead');
     // роль «Воронки»: права «Менеджера», все сделки, только назначенные воронки
-    const manager = TEMPLATES.find(t => t.builtin === 'manager');
-    db.prepare(
-      "INSERT OR IGNORE INTO roles (name,kind,rights_json,deal_scope,pipeline_scope,updated_at) VALUES ('Воронки','staff',?,'all','assigned',?)",
-    ).run(JSON.stringify(manager.rights), Date.now());
-    const pipesRole = db.prepare("SELECT id FROM roles WHERE name='Воронки'").pluck().get();
+    const manager = db.prepare("SELECT rights_json FROM roles WHERE builtin='manager'").pluck().get();
+    const pipesRole = namedRole(db, {
+      name: 'Воронки',
+      rights: JSON.parse(manager),
+      dealScope: 'all',
+      pipelineScope: 'assigned',
+    });
     for (let i = 1; i <= nUsers; i++) {
-      const access = i <= 5 ? 'all' : 'own';
       const n = String(i).padStart(2, '0');
-      // остальным — роль по прежним правилам набора (администратор, «все» или «только свои»), тем же переносом
+      // остальные: 2 администратора, 3 видят все сделки, прочие — только свои
       const role =
         i % 10 === 3
           ? leadRole
           : i % 10 === 4
             ? pipesRole
-            : roleForOld(db, {
-                role: i <= 2 ? 'admin' : 'member',
-                deal_access: access,
-                task_access: access,
-                contact_access: access,
-                company_access: access,
-              });
+            : i <= 2
+              ? builtinRole(db, 'owner')
+              : staffRole(db, i <= 5 ? 'all' : 'own');
       owners.push(user.run(`Менеджер ${n}`, `load${n}@load.test`, password, groupOf(i), role).lastInsertRowid);
       if (role === pipesRole) assigned.push(owners.at(-1));
     }
     // гость: готовая гостевая роль, ответственным сделок не бывает (в owners не входит)
-    const guestRole = db.prepare("SELECT id FROM roles WHERE builtin='guest'").pluck().get();
+    const guestRole = builtinRole(db, 'guest');
     const guestId = db
       .prepare('INSERT INTO users (name,email,password_hash,role_id) VALUES (?,?,?,?)')
       .run('Гость 01', 'guest01@load.test', password, guestRole).lastInsertRowid;
@@ -260,8 +255,8 @@ db.transaction(() => {
     );
 
   if (nMessages > 0 && dealIds.length) seedCommunications(dealIds, owner);
-  // ключ разговора окна чата (conv_key) — тем же переносом, что заполняет старые строки при запуске сервера
-  if (nMessages > 0) backfillConvKeys(db);
+  // ключ разговора окна чата (conv_key) — тем же переносом, что заполняет старые строки: он сработает ниже
+  if (nMessages > 0) db.exec("DELETE FROM app_settings WHERE key='comms_conv_key_filled'");
 })();
 
 // переписка и звонки из подключения: nMessages строк. nLong сделок —
@@ -327,8 +322,8 @@ function seedCommunications(dealIds, owner) {
     }
   }
 }
-// поисковый индекс: триггеры отметили новые записи, пересчёт — тем же кодом, что у сервера при запуске
-createSearchIndex(db);
+// подготовка базы второй раз: ключи разговоров новых строк. Поисковый индекс догонит сам сервер после запуска
+openCrm(path).close();
 const count = t => db.prepare(`SELECT COUNT(*) n FROM ${t}`).get().n;
 console.log(
   `Готово: контактов ${count('contacts')}, компаний ${count('companies')}, сделок ${count('deals')}, задач ${count('tasks')}, примечаний ${count('notes')}, переписки ${count('deal_communications')}, сотрудников ${count('users')}`,

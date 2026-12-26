@@ -1,4 +1,4 @@
-/* быстрые действия с задачей (src/TaskQuickActions.jsx): кнопки в строку, всплывающее меню под ними справа */
+/* быстрые действия с задачей (src/TaskQuickActions.tsx): кнопки в строку, всплывающее меню под ними справа */
 .qt {
   position: relative;
   display: inline-flex;

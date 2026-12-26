@@ -1,6 +1,6 @@
 /* global document, localStorage, sessionStorage, window, location, history, URLSearchParams */
 // today CRM: тема ставится до первой отрисовки, чтобы тёмная тема не мигала светлым при загрузке.
-// Выбор хранится в браузере; переключают кнопка внизу бокового меню и «Настройки → Общие» (src/theme.js).
+// Выбор хранится в браузере; переключают кнопка внизу бокового меню и «Настройки → Общие» (src/theme.ts).
 // «Авто» (по умолчанию) — как в системе
 try {
   const theme = localStorage.getItem('today-crm-theme');
@@ -10,7 +10,7 @@ try {
   // хранилище закрыто — светлая тема
 }
 // скин: до первого кадра — только на компьютере и без ?skin=off; значения уже проверены
-// приложением (src/skins/skin.js) и ставятся через setProperty
+// приложением (src/skins/skin.ts) и ставятся через setProperty
 try {
   const boot = JSON.parse(localStorage.getItem('today-crm-skin-boot') || 'null');
   const phone =
@@ -25,7 +25,7 @@ try {
 } catch {
   // нет копии скина — обычный вид
 }
-// язык интерфейса: до первого кадра — в <html lang>, src/i18n.js читает его отсюда и из хранилища.
+// язык интерфейса: до первого кадра — в <html lang>, src/i18n.ts читает его отсюда и из хранилища.
 // ?lang=en|sr|ru в адресе (промо-сайт ведёт в демо на языке сайта) — как выбор в настройках: пишется
 // в хранилище, параметр убирается из адреса; вход сотрудника язык ссылки в этой вкладке не меняет
 try {
@@ -37,7 +37,7 @@ try {
     params.delete('lang');
     const rest = params.toString();
     history.replaceState(history.state, '', location.pathname + (rest ? '?' + rest : '') + location.hash);
-    // вкладка помнит язык ссылки: вход не меняет его на язык сотрудника с сервера (src/use-signed-in.js)
+    // вкладка помнит язык ссылки: вход не меняет его на язык сотрудника с сервера (src/use-signed-in.ts)
     try {
       sessionStorage.setItem('today-crm-lang-url', asked);
     } catch {

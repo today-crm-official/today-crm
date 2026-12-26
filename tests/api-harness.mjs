@@ -2,10 +2,12 @@
 // Общая обвязка тестов API: один сервер на временной базе на файл, у каждого участника свой набор кук.
 // Тесты файла создают собственные записи с уникальными именами и не зависят от порядка запуска.
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { after } from 'node:test';
+import { roleForOld, serverCommand } from './crm-kit.mjs';
+import { openProcess } from './http-process.mjs';
 
 export const ADMIN_LOGIN = { email: 'owner@example.test', password: 'owner-passphrase-1' };
 export const MEMBER_PASSWORD = 'member-passphrase-1';
@@ -26,32 +28,35 @@ export function expectFields(actual, expected) {
 }
 export const peek = (conn, sql, ...params) => conn.prepare(sql).get(...params);
 
-// Сервер CRM на временной базе для файла тестов, который сам проходит /setup и сам ходит под разными сотрудниками.
-// env — настройки до запуска сервера. Возвращает модуль сервера (app, db, …), адрес /api и close(): закрывает
-// соединения, сервер и базу, стирает папку; close можно звать сколько угодно раз, после файла он зовётся сам.
-export async function openServer(prefix, env = {}) {
+// Сервер CRM на временной базе для файла тестов, который сам проходит /setup и сам ходит под разными сотрудниками:
+// { dir, db, base, close }. Это отдельный процесс (http-process.mjs), db — своё соединение теста к той же базе.
+// close можно звать сколько угодно раз, после файла он зовётся сам. prepare(путь базы, папка) — что положить в папку
+// до запуска сервера.
+export async function openServer(prefix, env = {}, prepare = null) {
   const dir = mkdtempSync(join(tmpdir(), `today-crm-${prefix}-`));
+  await prepare?.(join(dir, 'crm.db'), dir);
   Object.assign(process.env, {
     DATABASE_PATH: join(dir, 'crm.db'),
     UPLOAD_DIR: join(dir, 'uploads'),
     NODE_ENV: 'test',
     ...env,
   });
-  const crm = await import('../server/index.js');
-  const listener = await new Promise(ready => {
-    const opened = crm.app.listen(0, '127.0.0.1', () => ready(opened));
-  });
-  let closing;
-  const close = () =>
-    (closing ??= (async () => {
-      listener.closeAllConnections();
-      await new Promise(done => listener.close(done));
-      if (crm.db.open) crm.db.close();
-      rmSync(dir, { recursive: true, force: true });
-    })());
-  after(close);
-  return { ...crm, dir, server: listener, base: `http://127.0.0.1:${listener.address().port}/api`, close };
+  return openProcess(dir, serverCommand());
 }
+
+// то же на большой базе scripts/seed-scale.mjs: size — её настройки ({ deals, pipelines, users })
+export const openSeeded = (prefix, size, env = {}) =>
+  openServer(prefix, env, path =>
+    execFileSync(
+      process.execPath,
+      [
+        'scripts/seed-scale.mjs',
+        path,
+        ...Object.entries(size).flatMap(([name, value]) => ['--' + name, String(value)]),
+      ],
+      { env: { ...process.env, NODE_ENV: 'test', TODAY_CRM_SQL_TRACE: '' }, stdio: 'pipe' },
+    ),
+  );
 
 // Запросы одной кукой, как из одного окна браузера: вход другого сотрудника меняет куку для следующих запросов.
 // call(path, method, body, status = 200, headers) проверяет статус и возвращает разобранный JSON (пустой или не JSON —
@@ -102,30 +107,8 @@ export function cookieClient(base, { lenient = false } = {}) {
   return call;
 }
 
-export async function startApi(prefix) {
-  const dir = mkdtempSync(join(tmpdir(), `today-crm-${prefix}-`));
-  Object.assign(process.env, {
-    DATABASE_PATH: join(dir, 'crm.db'),
-    UPLOAD_DIR: join(dir, 'uploads'),
-    NODE_ENV: 'test',
-  });
-  const { app, db } = await import('../server/index.js');
-  const { roleForOld } = await import('../server/access/migrate.js');
-  const server = await new Promise(done => {
-    const listener = app.listen(0, '127.0.0.1', () => done(listener));
-  });
-  const port = server.address().port;
-  const base = `http://127.0.0.1:${port}/api`;
-  after(async () => {
-    server.closeAllConnections();
-    await new Promise(done => server.close(done));
-    try {
-      db.close();
-    } catch {
-      // база уже закрыта самим тестом
-    }
-    rmSync(dir, { recursive: true, force: true });
-  });
+export async function startApi(prefix, env) {
+  const { db, base } = await openServer(prefix, env);
 
   // клиент со своим набором кук: статус ответа проверяется в каждом вызове
   const newClient = () => {

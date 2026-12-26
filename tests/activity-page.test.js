@@ -2,7 +2,7 @@
 // приходят страницами по before; пройдя все страницы, получаем каждое изменение ровно один раз.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { entityHistoryItems } from '../src/entity-history-filter.js';
+import { entityHistoryItems } from '../src/entity-history-filter.ts';
 import { cookieClient, openServer } from './api-harness.mjs';
 
 test('ленты: последние изменения в карточке, ранние — страницами без пропусков и повторов', async () => {

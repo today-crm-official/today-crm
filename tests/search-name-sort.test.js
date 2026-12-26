@@ -27,7 +27,7 @@ const PHONES = ['+7 999 000-11-22', '+7 999 000-33-44', '+7 111 000-11-22'];
 const contacts = [],
   companies = [];
 for (const name of NAMES) contacts.push(await make('/contacts', { name, position: 'Вектор' }));
-// у каждой компании свой сайт: одинаковый — дубль (server/duplicate-guard.js)
+// у каждой компании свой сайт: одинаковый — дубль (crm-core/src/schema/duplicates.sql)
 for (const [i, name] of PHONES.entries())
   companies.push(await make('/companies', { name, website: `vektor${i}.example.test` }));
 const stage = db.prepare('SELECT id FROM stages WHERE pipeline_id=? ORDER BY sort_order,id').get(pipe.id).id;

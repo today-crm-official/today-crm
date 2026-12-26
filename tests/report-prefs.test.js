@@ -2,11 +2,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { cookieClient, openServer } from './api-harness.mjs';
+import { roleForOld } from './crm-kit.mjs';
 
 test('Отчёты: последние фильтры и «Мои отчёты» у каждого пользователя свои', async () => {
   const { db, base, close } = await openServer('report-prefs');
   const call = cookieClient(base, { lenient: true });
-  const { roleForOld } = await import('../server/access/migrate.js');
   try {
     await call('/setup', 'POST', { name: 'Админ', email: 'a@example.test', password: 'passphrase-for-tests' });
     await call('/users', 'POST', {

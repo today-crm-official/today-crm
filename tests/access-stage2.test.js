@@ -1,12 +1,14 @@
 // Права: сделки по видимости отдела и назначенных воронок — карточка, списки, доска, корзина, теги.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { setTimeout } from 'node:timers/promises';
 import { startServer } from './access-helpers.mjs';
-import { taskListSql, taskScopeSql } from '../server/access/policy.js';
-import { parseCsv } from '../server/csv.js';
+import { readCsv } from './crm-kit.mjs';
+import { planOf, sqlTrace } from './sql-trace.mjs';
 import { dropDuplicateChecks } from './dup-legacy.mjs';
 
-const t = await startServer('access-stage2');
+const trace = sqlTrace();
+const t = await startServer('access-stage2', trace.env);
 const { db, call, login, owner, newRole, newUser, setRole, setPipelines, newGroup, setGroup, disable } = t;
 // тест прав: заготовки нарочно повторяют один телефон и почту-метку во многих записях — проверка дублей здесь снята
 // (сама она — tests/duplicate-guard.test.js)
@@ -526,22 +528,33 @@ test('список задач по наборам номеров: тот же о
     for (const deal of [inA, inB, null]) for (const assignee of [who, mate, stranger]) insert.run(deal, assignee.id);
   }
   db.prepare("UPDATE deals SET deleted_at=CURRENT_TIMESTAMP WHERE name='Набор Б' AND owner_id=?").run(mate.id);
+  // задачи сделок из корзины список не показывает никому
+  const all = db
+    .prepare(
+      "SELECT t.id FROM tasks t LEFT JOIN deals d ON d.id=t.deal_id WHERE t.title='Набор' AND t.deleted_at IS NULL AND d.deleted_at IS NULL ORDER BY t.id",
+    )
+    .pluck()
+    .all();
   for (const who of people) {
-    const req = { user: { id: who.id } };
-    const row = taskScopeSql(req, 't'),
-      list = taskListSql(req, 't');
-    const ids = scope => db.prepare(`SELECT t.id FROM tasks t WHERE ${scope.sql}`).pluck().all(scope.params);
-    assert.deepEqual(ids(list), ids(row), `сотрудник ${who.id}: набор номеров совпадает с построчной проверкой`);
-    if (list.sql !== row.sql) {
-      const plan = db
-        .prepare(`EXPLAIN QUERY PLAN SELECT COUNT(*) FROM tasks t WHERE t.deleted_at IS NULL AND ${list.sql}`)
-        .all(list.params)
-        .map(r => r.detail)
-        .join('\n');
-      assert.ok(!/\bSCAN t\b/.test(plan), plan);
+    let list;
+    const queries = await trace.during(async () => {
+      list = (await call(who.cookie, 'GET', '/tasks?state=all&limit=500')).body;
+    });
+    const shown = list
+      .filter(task => task.title === 'Набор')
+      .map(task => task.id)
+      .sort((a, b) => a - b);
+    // чек-лист проверяет видимость одной задачи построчно и отвечает 404, если задача не видна
+    const allowed = [];
+    for (const id of all)
+      if ((await call(who.cookie, 'GET', `/tasks/${id}/checklist`)).status === 200) allowed.push(id);
+    assert.deepEqual(shown, allowed, `сотрудник ${who.id}: список совпадает с построчной проверкой`);
+    assert.ok(shown.length && shown.length < all.length, 'видна часть задач');
+    for (const sql of queries.filter(text => /\bFROM tasks t\b/.test(text))) {
+      const plan = planOf(db, sql).join('\n');
+      assert.ok(!/\bSCAN t\b(?! USING)/.test(plan), sql + '\n' + plan);
     }
   }
-  assert.notEqual(taskListSql({ user: { id: people[4].id } }).sql, taskScopeSql({ user: { id: people[4].id } }).sql);
 });
 
 // --- поиск, файлы, выгрузка, «Входящие», справочники воронок ---
@@ -872,11 +885,6 @@ test('Входящие: администратор и сотрудник с «Б
   const r = await call(owner, 'POST', `/inbox/${id}/accept`, { stage_id: pipeA.active });
   assert.equal(r.status, 200, JSON.stringify(r.body));
   assert.equal(db.prepare('SELECT contact_id FROM deals WHERE id=?').pluck().get(r.body.deal_id), hiddenContact);
-});
-
-test('поиск дубля для заявки без проверки видимости — ошибка, а не чужая запись', async () => {
-  const { duplicates } = await import('../server/core.js');
-  assert.throws(() => duplicates.existing('contact', { name: '', phone: '+79001112233', email: '' }), /видимости/);
 });
 
 // --- отчёты, «Мой день», журнал ---
@@ -1444,8 +1452,15 @@ test('поиск по телефону и почте ничего не нахо�
     deal,
     user.id,
   );
+  // Прежние тесты файла вставили тысячи записей прямо в базу. Занятая машина не всегда успевает дополнить индекс
+  // за один запрос, тогда сервер просит повторить — ждём, как браузер (src/api.ts)
   const search = async (cookie, q) => {
-    const r = await call(cookie, 'GET', `/search?q=${encodeURIComponent(q)}&limit=50`);
+    const path = `/search?q=${encodeURIComponent(q)}&limit=50`;
+    let r = await call(cookie, 'GET', path);
+    for (let i = 0; i < 3 && r.status === 503 && Number(r.headers.get('retry-after')) <= 10; i++) {
+      await setTimeout(Number(r.headers.get('retry-after')) * 1000);
+      r = await call(cookie, 'GET', path);
+    }
     assert.equal(r.status, 200, JSON.stringify(r.body));
     return r.body;
   };
@@ -1541,14 +1556,14 @@ test('выгрузка CSV сделок и контактов: столбцы т
     assert.equal(mine.split('\r\n')[0], admin.split('\r\n')[0], 'заголовки те же: ' + path);
     assert.deepEqual(leaksIn(mine), [], path);
   }
-  const rows = parseCsv(await csv(user.cookie, '/export/contacts.csv'));
+  const rows = readCsv(await csv(user.cookie, '/export/contacts.csv'));
   const header = rows[0].map(h => h.replace(/^\uFEFF/, ''));
   const row = Object.fromEntries(header.map((h, i) => [h, rows.find(r => r[0] === String(contact))[i]]));
   assert.deepEqual(
     [row.name, row.phone, row.work_phone, row.email, row.notes],
     ['Анна Канарейка', '', '', '', 'Почта скрыто'],
   );
-  const deals = parseCsv(await csv(user.cookie, '/export/deals.csv'));
+  const deals = readCsv(await csv(user.cookie, '/export/deals.csv'));
   const dealRow = deals.find(r => r[0] === String(phoneDeal));
   assert.equal(dealRow[deals[0].indexOf('contact_name')], 'скрыто');
 });

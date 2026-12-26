@@ -1,8 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { startApi } from './api-harness.mjs';
-import { reserveMessages } from '../server/comms/limits.js';
-import { accountFilter, writeChannels } from '../src/access.js';
+import { accountFilter, writeChannels } from '../src/access.ts';
 
 const { admin, pipeline, stages, owner, db, addMember } = await startApi('comms-accounts');
 const make = (code, options = {}, status = 201) =>
@@ -71,29 +70,6 @@ test('состояние принимает только ключ действу
   assert.match((await admin.post(path, body(link.name), 409)).error, /\/telegram\//);
   await change(link, { active: false });
   assert.equal((await report(link, link.name, 'online')).status, 403);
-});
-
-test('занять N сообщений целиком, новые сутки — в полночь по Москве, откат не расходует лимит', async () => {
-  const link = await make('telegram_3', { daily_limit: 3 });
-  const reserve = (n, date) => reserveMessages(db, link.id, n, new Date('2025-12-31T' + date + 'Z'));
-  reserve(2, '20:59:59.999');
-  assert.throws(() => reserve(2, '20:59:59.999'), /лимит/);
-  reserve(3, '21:00:00');
-  assert.throws(() => reserve(0, '21:00:00'), /целое/);
-  assert.throws(
-    db.transaction(() => {
-      reserve(1, '20:59:59');
-      throw Error('откат');
-    }),
-    /откат/,
-  );
-  assert.deepEqual(
-    db.prepare('SELECT day,sent FROM messenger_daily WHERE integration_id=? ORDER BY day').all(link.id),
-    [
-      { day: '2025-12-31', sent: 2 },
-      { day: '2026-01-01', sent: 3 },
-    ],
-  );
 });
 
 test('две отправки на одно место, без записи и вебхука сверх лимита', async () => {

@@ -1,9 +1,10 @@
-// «Переезд из ОМА»: экран в разметке. Исходник .jsx собирается esbuild во временную папку и рисуется
+// «Переезд из ОМА»: экран в разметке. Исходник экрана собирается esbuild во временную папку и рисуется
 // react-dom/server в строку: каждое состояние задания рисует свой шаг, токен не попадает в разметку после подключения,
 // раздел виден только владельцу, у экрана нет своих цветов и форм (только .btn, .field, Select и var(--…)).
+import { browserSource } from './browser-source.js';
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -18,10 +19,10 @@ before(async () => {
   await import('node:fs').then(fs =>
     fs.writeFileSync(
       entry,
-      `export * from ${JSON.stringify(join(root, 'src/MigrationSettings.jsx'))};
+      `export * from ${JSON.stringify(browserSource('MigrationSettings'))};
        export { default as React } from 'react';
        export { renderToStaticMarkup } from 'react-dom/server';
-       export { settingsSections } from ${JSON.stringify(join(root, 'src/settings-sections.js'))};`,
+       export { settingsSections } from ${JSON.stringify(browserSource('settings-sections'))};`,
     ),
   );
   await build({
@@ -399,7 +400,7 @@ test('экран держится на готовых компонентах и 
   const css = readFileSync(join(root, 'src/migration.css'), 'utf8');
   assert.doesNotMatch(css, /#[0-9a-f]{3,8}\b|rgba?\(|hsla?\(/i);
   assert.doesNotMatch(css, /border-radius:\s*(?!var\(--radius)/);
-  const jsx = readFileSync(join(root, 'src/MigrationSettings.jsx'), 'utf8');
+  const jsx = readFileSync(browserSource('MigrationSettings'), 'utf8');
   assert.doesNotMatch(jsx, /<select|<svg|style=\{|#[0-9a-f]{6}\b/);
   for (const m of jsx.matchAll(/<input\b[^>]*?\/?>/gs))
     if (/type="checkbox"/.test(m[0])) assert.match(m[0], /className="check"/);
@@ -408,16 +409,10 @@ test('экран держится на готовых компонентах и 
   mark('опрос ждёт видимой вкладки', "visibilityState === 'visible'");
 });
 
-test('проба для владельца не доступна с боя: ничего в server/ её не подключает, Dockerfile её не копирует', () => {
+test('проба для владельца не доступна с боя: в образы она не попадает', () => {
   const script = readFileSync(join(root, 'scripts/dev-migration-demo.mjs'), 'utf8');
   assert.match(script, /НИКОГДА НЕ ДЛЯ БОЯ/);
-  assert.doesNotMatch(readFileSync(join(root, 'Dockerfile'), 'utf8'), /dev-migration-demo|COPY scripts/);
-  const walk = d =>
-    readdirSync(d, { withFileTypes: true }).flatMap(e =>
-      e.isDirectory() ? walk(join(d, e.name)) : /\.(js|mjs)$/.test(e.name) ? [join(d, e.name)] : [],
-    );
-  for (const file of walk(join(root, 'server')))
-    assert.doesNotMatch(readFileSync(file, 'utf8'), /dev-migration-demo|fake-amo/, file);
+  assert.match(readFileSync(join(root, '.dockerignore'), 'utf8'), /^scripts\/dev-\*\.mjs$/m);
 });
 test('Битрикс24 — один секрет, подсказка и выбор лидов до переноса', () => {
   const connect = html(null, { source: 'bitrix24' });

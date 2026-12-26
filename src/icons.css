@@ -1,4 +1,4 @@
-/* размеры значков — только шкалой (src/icons.jsx, токены --icon-* в tokens.css) */
+/* размеры значков — только шкалой (src/icons.tsx, токены --icon-* в tokens.css) */
 .pg {
   flex: none;
 }

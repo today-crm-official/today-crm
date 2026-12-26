@@ -1,12 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { cookieClient, openServer } from './api-harness.mjs';
+import { roleForOld } from './crm-kit.mjs';
 
 // Поля «видно в сделке всегда»: настраивает только администратор, ключи — поля сделки, null — сброс.
 test('поля «видно всегда»: только администратор, только поля сделки, сброс в null', async () => {
   const { db, base, close } = await openServer('fields-shown');
   const request = cookieClient(base);
-  const { roleForOld } = await import('../server/access/migrate.js');
   try {
     await request('/setup', 'POST', { name: 'Admin', email: 'admin@example.test', password: 'passphrase-for-tests' });
     const field = await request(

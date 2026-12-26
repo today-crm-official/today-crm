@@ -1,4 +1,4 @@
-/* скелет сделки (src/DealSkeleton.jsx): серые полосы на месте данных, которые ещё грузятся */
+/* скелет сделки (src/DealSkeleton.tsx): серые полосы на месте данных, которые ещё грузятся */
 .deal-skeleton .detail-tabs button:disabled,
 .deal-skeleton .deal-stage-picker > button:disabled {
   cursor: default;

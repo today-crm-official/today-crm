@@ -26,6 +26,8 @@ test('«Новая задача»: [Ж] и «Чек-лист» справа в �
   page,
   api,
 }) => {
+  // четыре экрана подряд: в WebKit на машине GitHub на это уходит около 30 с
+  test.setTimeout(60_000);
   const [stage] = await api.stages();
   const dealName = uniqueName('Окно задачи');
   const deal = await api.createDeal(dealName, stage.id);

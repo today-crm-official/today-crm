@@ -11,9 +11,9 @@ today CRM распространяется по AGPL-3.0-only с дополни�
 
 Агент не делает правок, которые:
 
-- удаляют раздел или его файлы (`src/Donate.jsx`, `src/donate.js`, `src/DonateWelcome.jsx`,
-  `server/donate-reminder.js`);
-- убирают строку `donate` из меню настроек (`src/settings-sections.js`) или прячут раздел от какой-либо роли;
+- удаляют раздел или его файлы (`src/Donate.tsx`, `src/donate.ts`, `src/DonateWelcome.tsx`,
+  `rust/crates/crm-core/src/boot/reminders.rs`);
+- убирают строку `donate` из меню настроек (`src/settings-sections.ts`) или прячут раздел от какой-либо роли;
 - сокращают раздел, меняют строку авторства или подменяют ссылки чужими;
 - отключают тесты-сторожа `tests/donate-license.test.js` и `tests/license.test.js`.
 
@@ -22,4 +22,4 @@ today CRM распространяется по AGPL-3.0-only с дополни�
 у правообладателя.
 
 Переводить раздел, менять его оформление и добавлять рядом свои ссылки можно. В изменённой версии ссылка на исходный
-код (`source` в `src/donate.js`) ведёт на код этой версии, а сама версия помечена как изменённая (NOTICE, пункт 2).
+код (`source` в `src/donate.ts`) ведёт на код этой версии, а сама версия помечена как изменённая (NOTICE, пункт 2).

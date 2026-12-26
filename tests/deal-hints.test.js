@@ -2,7 +2,7 @@
 // сделки открывается сразу с названием, этапом и бюджетом. Помнит только поля шапки и не больше 3000 сделок.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { rememberDeals, dealHint, forgetDealHints } from '../src/deal-hints.js';
+import { rememberDeals, dealHint, forgetDealHints } from '../src/deal-hints.ts';
 
 test('подсказка сделки: поля шапки, свежая версия, пустые записи мимо', () => {
   forgetDealHints();

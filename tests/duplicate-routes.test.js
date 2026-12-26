@@ -4,35 +4,37 @@
 // строка в WRITERS ниже с проверкой здесь, иначе тест падает.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readdirSync, readFileSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { readdirSync, readFileSync } from 'node:fs';
 import { startServer } from './access-helpers.mjs';
 import { legacyDuplicates } from './dup-legacy.mjs';
 
 // файлы сервера, которые пишут новые контакты и компании, и чем проверен каждый
 const WRITERS = {
-  'server/routes/contacts.js': 'формы контакта и компании: 409, force_duplicate',
-  'server/routes/deals.js': 'контакт в сделке и быстрая сделка: 409, link_duplicate',
-  'server/routes/inbox.js': '«Входящие»: найденный контакт (findDuplicate)',
-  'server/routes/import-export.js': 'загрузка CSV: найденная запись дописывается (matched)',
-  'server/import/ops.js': 'загрузка через агента: new-deals ищет findDuplicate, fillContact не пишет занятое',
-  'server/migration/load-people.js':
-    'переезд из ОМА: KeyIndex находит запись, склейка с картой; tests/migration-load-people.test.js',
+  'records/cards.rs': 'формы контакта и компании: 409, force_duplicate',
+  'records/deal/creation.rs': 'контакт в сделке и быстрая сделка: 409, link_duplicate',
+  'records/inbox/accept.rs': '«Входящие»: найденный контакт',
+  'records/csv.rs': 'загрузка CSV: найденная запись дописывается (matched)',
+  'import/ops.rs': 'загрузка через агента: новые сделки берут найденный контакт, занятое не пишут',
+  'migration/people.rs': 'переезд из ОМА: поиск по ключам, склейка с картой; tests/migration-load-people.test.js',
 };
-
-function serverFiles(dir) {
-  return readdirSync(dir).flatMap(name => {
-    const path = join(dir, name);
-    return statSync(path).isDirectory() ? serverFiles(path) : path.endsWith('.js') ? [path] : [];
-  });
-}
+// «INSERT INTO {}» — имя таблицы подставляют: такие места тоже считаем
+const INSERT = /INSERT (OR \w+ )?INTO (\{\w*\}|(contacts|companies)\b)/;
+const crates = new URL('../rust/crates/', import.meta.url);
 
 test('новый путь записи контактов и компаний не проходит мимо проверки', () => {
-  const found = serverFiles('server').filter(path =>
-    /INSERT INTO (contacts|companies)\b/.test(readFileSync(path, 'utf8')),
+  const found = ['crm-core/src/', 'crm-server/src/'].flatMap(root =>
+    readdirSync(new URL(root, crates), { recursive: true })
+      .filter(path => path.endsWith('.rs') && !/(tests|regression)\.rs$/.test(path))
+      // тесты внутри файла стоят в конце
+      .filter(path =>
+        INSERT.test(
+          readFileSync(new URL(root + path, crates), 'utf8').split(
+            /^\s*(?:#\[test\]|#\[cfg\(test\)\]\s*(?:fn|mod \w+ \{))/m,
+          )[0],
+        ),
+      ),
   );
-  const unknown = found.filter(path => !WRITERS[path] && !path.endsWith('duplicate-guard.js'));
-  assert.deepEqual(unknown, [], 'новый путь: проверка дублей и строка в WRITERS');
+  assert.deepEqual(found.sort(), Object.keys(WRITERS).sort(), 'новый путь: проверка дублей и строка в WRITERS');
 });
 
 const t = await startServer('duplicate-routes');

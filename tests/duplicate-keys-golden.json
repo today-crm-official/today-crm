@@ -1,0 +1,554 @@
+[
+  {
+    "raw": "",
+    "keys": {
+      "phone": [],
+      "email": [],
+      "site": "",
+      "person": "",
+      "inn": "",
+      "company": "",
+      "inn_field": 0
+    }
+  },
+  {
+    "raw": "8 (900) 123-45-67, +7 900 765 43 21; 900 111 22 33",
+    "keys": {
+      "phone": ["79001234567", "79007654321", "79001112233"],
+      "email": [],
+      "site": "",
+      "person": "111 123 21 22 33 43 45 67 7 765 8 900 900 900",
+      "inn": "",
+      "company": "8 900 123 45 67 7 900 765 43 21 900 111 22 33",
+      "inn_field": 0
+    }
+  },
+  {
+    "raw": "+7 (495) 123-45-67 доб. 12",
+    "keys": {
+      "phone": ["74951234567"],
+      "email": [],
+      "site": "",
+      "person": "12 123 45 495 67 7 доб",
+      "inn": "",
+      "company": "7 495 123 45 67 доб 12",
+      "inn_field": 0
+    }
+  },
+  {
+    "raw": "+7 495 1234567 ext.555",
+    "keys": {
+      "phone": ["74951234567"],
+      "email": [],
+      "site": "",
+      "person": "1234567 495 555 7 ext",
+      "inn": "",
+      "company": "7 495 1234567 ext 555",
+      "inn_field": 0
+    }
+  },
+  {
+    "raw": "84951234567 внутр: 7",
+    "keys": {
+      "phone": ["74951234567"],
+      "email": [],
+      "site": "",
+      "person": "7 84951234567 внутр",
+      "inn": "849512345677",
+      "company": "84951234567 внутр 7",
+      "inn_field": 0
+    }
+  },
+  {
+    "raw": "9001234567/9007654321\n123",
+    "keys": {
+      "phone": ["79001234567", "79007654321"],
+      "email": [],
+      "site": "",
+      "person": "123 9001234567 9007654321",
+      "inn": "",
+      "company": "9001234567 9007654321 123",
+      "inn_field": 0
+    }
+  },
+  {
+    "raw": "+44 20 7946 0958",
+    "keys": {
+      "phone": ["442079460958"],
+      "email": [],
+      "site": "",
+      "person": "0958 20 44 7946",
+      "inn": "442079460958",
+      "company": "44 20 7946 0958",
+      "inn_field": 0
+    }
+  },
+  {
+    "raw": "12-34",
+    "keys": {
+      "phone": [],
+      "email": [],
+      "site": "",
+      "person": "12 34",
+      "inn": "",
+      "company": "12 34",
+      "inn_field": 0
+    }
+  },
+  {
+    "raw": "+７ ９００ １２３ ４５ ６７",
+    "keys": {
+      "phone": [],
+      "email": [],
+      "site": "",
+      "person": "１２３ ４５ ６７ ７ ９００",
+      "inn": "",
+      "company": "７ ９００ １２３ ４５ ６７",
+      "inn_field": 0
+    }
+  },
+  {
+    "raw": " Ivan@Example.TEST, нет почты; petr@example.test  x@y",
+    "keys": {
+      "phone": [],
+      "email": ["ivan@example.test", "petr@example.test"],
+      "site": "",
+      "person": "example example ivan petr test test x y нет почты",
+      "inn": "",
+      "company": "ivan example test нет почты petr example test x y",
+      "inn_field": 0
+    }
+  },
+  {
+    "raw": "ООО «Ромашка»",
+    "keys": {
+      "phone": [],
+      "email": [],
+      "site": "",
+      "person": "ооо ромашка",
+      "inn": "",
+      "company": "ромашка",
+      "inn_field": 0
+    }
+  },
+  {
+    "raw": "\"Ромашка\", ооо",
+    "keys": {
+      "phone": [],
+      "email": [],
+      "site": "",
+      "person": "ооо ромашка",
+      "inn": "",
+      "company": "ромашка",
+      "inn_field": 0
+    }
+  },
+  {
+    "raw": "ЗАО Ёлка",
+    "keys": {
+      "phone": [],
+      "email": [],
+      "site": "",
+      "person": "елка зао",
+      "inn": "",
+      "company": "елка",
+      "inn_field": 0
+    }
+  },
+  {
+    "raw": "ООО АО Ромашка ИП",
+    "keys": {
+      "phone": [],
+      "email": [],
+      "site": "",
+      "person": "ао ип ооо ромашка",
+      "inn": "",
+      "company": "ромашка",
+      "inn_field": 0
+    }
+  },
+  {
+    "raw": "Coca-Cola Co.",
+    "keys": {
+      "phone": [],
+      "email": [],
+      "site": "",
+      "person": "co coca cola",
+      "inn": "",
+      "company": "coca cola",
+      "inn_field": 0
+    }
+  },
+  {
+    "raw": "ип",
+    "keys": {
+      "phone": [],
+      "email": [],
+      "site": "",
+      "person": "ип",
+      "inn": "",
+      "company": "",
+      "inn_field": 0
+    }
+  },
+  {
+    "raw": "Ä",
+    "keys": {
+      "phone": [],
+      "email": [],
+      "site": "",
+      "person": "ä",
+      "inn": "",
+      "company": "",
+      "inn_field": 0
+    }
+  },
+  {
+    "raw": "Петров Иван",
+    "keys": {
+      "phone": [],
+      "email": [],
+      "site": "",
+      "person": "иван петров",
+      "inn": "",
+      "company": "петров иван",
+      "inn_field": 0
+    }
+  },
+  {
+    "raw": "иван  петров",
+    "keys": {
+      "phone": [],
+      "email": [],
+      "site": "",
+      "person": "иван петров",
+      "inn": "",
+      "company": "иван петров",
+      "inn_field": 0
+    }
+  },
+  {
+    "raw": "Иванов-Петров Пётр (менеджер)",
+    "keys": {
+      "phone": [],
+      "email": [],
+      "site": "",
+      "person": "иванов менеджер петр петров",
+      "inn": "",
+      "company": "иванов петров петр менеджер",
+      "inn_field": 0
+    }
+  },
+  {
+    "raw": "𝒜 б",
+    "keys": {
+      "phone": [],
+      "email": [],
+      "site": "",
+      "person": "б 𝒜",
+      "inn": "",
+      "company": "𝒜 б",
+      "inn_field": 0
+    }
+  },
+  {
+    "raw": "https://www.Romashka.test/contacts",
+    "keys": {
+      "phone": [],
+      "email": [],
+      "site": "romashka.test",
+      "person": "contacts https romashka test www",
+      "inn": "",
+      "company": "https www romashka test contacts",
+      "inn_field": 0
+    }
+  },
+  {
+    "raw": "romashka.test",
+    "keys": {
+      "phone": [],
+      "email": [],
+      "site": "romashka.test",
+      "person": "romashka test",
+      "inn": "",
+      "company": "romashka test",
+      "inn_field": 0
+    }
+  },
+  {
+    "raw": "WWW.Сайт.РФ/путь?x=1",
+    "keys": {
+      "phone": [],
+      "email": [],
+      "site": "xn--80aswg.xn--p1ai",
+      "person": "1 www x путь рф сайт",
+      "inn": "",
+      "company": "www сайт рф путь x 1",
+      "inn_field": 0
+    }
+  },
+  {
+    "raw": "http://user:pass@shop.example.com:8080/a",
+    "keys": {
+      "phone": [],
+      "email": ["http://user:pass@shop.example.com:8080/a"],
+      "site": "shop.example.com",
+      "person": "8080 a com example http pass shop user",
+      "inn": "",
+      "company": "http user pass shop example com 8080 a",
+      "inn_field": 0
+    }
+  },
+  {
+    "raw": "example.com:99999",
+    "keys": {
+      "phone": [],
+      "email": [],
+      "site": "",
+      "person": "99999 com example",
+      "inn": "",
+      "company": "example com 99999",
+      "inn_field": 0
+    }
+  },
+  {
+    "raw": "site ru",
+    "keys": {
+      "phone": [],
+      "email": [],
+      "site": "",
+      "person": "ru site",
+      "inn": "",
+      "company": "site ru",
+      "inn_field": 0
+    }
+  },
+  {
+    "raw": "localhost",
+    "keys": {
+      "phone": [],
+      "email": [],
+      "site": "",
+      "person": "localhost",
+      "inn": "",
+      "company": "localhost",
+      "inn_field": 0
+    }
+  },
+  {
+    "raw": "192.0.2.10",
+    "keys": {
+      "phone": ["1920210"],
+      "email": [],
+      "site": "192.0.2.10",
+      "person": "0 10 192 2",
+      "inn": "",
+      "company": "192 0 2 10",
+      "inn_field": 0
+    }
+  },
+  {
+    "raw": "123456",
+    "keys": {
+      "phone": [],
+      "email": [],
+      "site": "0.1.226.64",
+      "person": "123456",
+      "inn": "",
+      "company": "123456",
+      "inn_field": 0
+    }
+  },
+  {
+    "raw": "0x7f.1",
+    "keys": {
+      "phone": [],
+      "email": [],
+      "site": "127.0.0.1",
+      "person": "0x7f 1",
+      "inn": "",
+      "company": "0x7f 1",
+      "inn_field": 0
+    }
+  },
+  {
+    "raw": "ftp://files.example.org",
+    "keys": {
+      "phone": [],
+      "email": [],
+      "site": "files.example.org",
+      "person": "example files ftp org",
+      "inn": "",
+      "company": "ftp files example org",
+      "inn_field": 0
+    }
+  },
+  {
+    "raw": "привет",
+    "keys": {
+      "phone": [],
+      "email": [],
+      "site": "",
+      "person": "привет",
+      "inn": "",
+      "company": "привет",
+      "inn_field": 0
+    }
+  },
+  {
+    "raw": "%D1%81%D0%B0%D0%B9%D1%82.%D1%80%D1%84",
+    "keys": {
+      "phone": ["1810009182180184"],
+      "email": [],
+      "site": "xn--80aswg.xn--p1ai",
+      "person": "80 81 82 84 b0 b9 d0 d0 d1 d1 d1 d1",
+      "inn": "",
+      "company": "d1 81 d0 b0 d0 b9 d1 82 d1 80 d1 84",
+      "inn_field": 0
+    }
+  },
+  {
+    "raw": "ИНН 7707083893",
+    "keys": {
+      "phone": ["7707083893"],
+      "email": [],
+      "site": "",
+      "person": "7707083893 инн",
+      "inn": "7707083893",
+      "company": "инн 7707083893",
+      "inn_field": 1
+    }
+  },
+  {
+    "raw": "7707-083-893",
+    "keys": {
+      "phone": ["7707083893"],
+      "email": [],
+      "site": "",
+      "person": "083 7707 893",
+      "inn": "7707083893",
+      "company": "7707 083 893",
+      "inn_field": 0
+    }
+  },
+  {
+    "raw": "500100732259",
+    "keys": {
+      "phone": ["500100732259"],
+      "email": [],
+      "site": "",
+      "person": "500100732259",
+      "inn": "500100732259",
+      "company": "500100732259",
+      "inn_field": 0
+    }
+  },
+  {
+    "raw": "123456789",
+    "keys": {
+      "phone": ["123456789"],
+      "email": [],
+      "site": "7.91.205.21",
+      "person": "123456789",
+      "inn": "",
+      "company": "123456789",
+      "inn_field": 0
+    }
+  },
+  {
+    "raw": "ИНН компании",
+    "keys": {
+      "phone": [],
+      "email": [],
+      "site": "",
+      "person": "инн компании",
+      "inn": "",
+      "company": "инн компании",
+      "inn_field": 1
+    }
+  },
+  {
+    "raw": "Инн",
+    "keys": {
+      "phone": [],
+      "email": [],
+      "site": "",
+      "person": "инн",
+      "inn": "",
+      "company": "инн",
+      "inn_field": 1
+    }
+  },
+  {
+    "raw": "КПП",
+    "keys": {
+      "phone": [],
+      "email": [],
+      "site": "",
+      "person": "кпп",
+      "inn": "",
+      "company": "кпп",
+      "inn_field": 0
+    }
+  },
+  {
+    "raw": "Длинна",
+    "keys": {
+      "phone": [],
+      "email": [],
+      "site": "",
+      "person": "длинна",
+      "inn": "",
+      "company": "длинна",
+      "inn_field": 0
+    }
+  },
+  {
+    "raw": "Длинный текст",
+    "keys": {
+      "phone": [],
+      "email": [],
+      "site": "",
+      "person": "длинный текст",
+      "inn": "",
+      "company": "длинный текст",
+      "inn_field": 0
+    }
+  },
+  {
+    "raw": "ИНН/КПП",
+    "keys": {
+      "phone": [],
+      "email": [],
+      "site": "",
+      "person": "инн кпп",
+      "inn": "",
+      "company": "инн кпп",
+      "inn_field": 1
+    }
+  },
+  {
+    "raw": "инн2",
+    "keys": {
+      "phone": [],
+      "email": [],
+      "site": "",
+      "person": "инн2",
+      "inn": "",
+      "company": "инн2",
+      "inn_field": 0
+    }
+  },
+  {
+    "raw": "ИННОВАЦИИ",
+    "keys": {
+      "phone": [],
+      "email": [],
+      "site": "",
+      "person": "инновации",
+      "inn": "",
+      "company": "инновации",
+      "inn_field": 0
+    }
+  }
+]

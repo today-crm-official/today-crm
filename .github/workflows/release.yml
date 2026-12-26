@@ -9,8 +9,15 @@ on:
 permissions: {}
 jobs:
   build:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # каждая архитектура — на своей машине: эмуляция собирала бы программу на Rust часами
+    strategy:
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    # программа CRM на Rust собирается с полной оптимизацией
+    timeout-minutes: 60
     permissions:
       contents: read
     steps:
@@ -27,15 +34,22 @@ jobs:
         run: |
           V="${GITHUB_REF_NAME#v}"
           test "$V" = "$(node -p "require('./package.json').version")" || { echo "Тег $GITHUB_REF_NAME, а в package.json другая версия"; exit 1; }
-      - name: Образы
+      # лишние для нас Android SDK и .NET: в CI на сборке образов кончался диск
+      - name: Освободить диск
         run: |
-          docker build --pull --build-arg TODAY_CRM_COMMIT="${GITHUB_SHA::7}" -t today-crm:release .
-          docker build --pull -f deploy/updater/Dockerfile -t today-crm-updater:release .
-          docker save today-crm:release today-crm-updater:release | gzip > images.tar.gz
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet
+          df -h /
+      - name: Образы
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          docker build --pull --target bundle --build-arg TODAY_CRM_COMMIT="${GITHUB_SHA::7}" -t "today-crm:$ARCH" .
+          docker build --pull -f deploy/updater/Dockerfile -t "today-crm-updater:$ARCH" .
+          docker save "today-crm:$ARCH" "today-crm-updater:$ARCH" | gzip > "images-$ARCH.tar.gz"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: images
-          path: images.tar.gz
+          name: images-${{ matrix.arch }}
+          path: images-${{ matrix.arch }}.tar.gz
           retention-days: 1
 
   publish:
@@ -49,21 +63,29 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: images
+          pattern: images-*
+          merge-multiple: true
       - name: В реестр
         run: |
           V="${GITHUB_REF_NAME#v}"
           REPO="ghcr.io/${GITHUB_REPOSITORY,,}"
           echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
-          gunzip -c images.tar.gz | docker load
-          docker tag today-crm:release "$REPO:$V"
-          docker tag today-crm-updater:release "$REPO-updater:$V"
-          docker push -q "$REPO:$V"
-          docker push -q "$REPO-updater:$V"
-          # digest именно из реестра: первым в RepoDigests может стоять локальное имя (today-crm@sha256:…), с ним
-          # cosign идёт на Docker Hub (выпуск 0.4.0)
-          digest() { docker inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$1:$V" | grep -m1 "^$1@sha256:"; }
-          APP=$(digest "$REPO") && UPD=$(digest "$REPO-updater") || { echo "Нет digest из реестра"; exit 1; }
+          for ARCH in amd64 arm64; do gunzip -c "images-$ARCH.tar.gz" | docker load; done
+          # общий тег версии указывает на обе архитектуры, Docker сам берёт свою. Подпись и описание выпуска — по digest
+          # общего списка: его же видит обновлятор после docker pull
+          publish() {
+            set -euo pipefail # в $(…) прежний set -e не действует, и сбой отправки остался бы незамеченным
+            for ARCH in amd64 arm64; do
+              docker tag "$1:$ARCH" "$2:$V-$ARCH"
+              docker push -q "$2:$V-$ARCH" >&2
+            done
+            docker buildx imagetools create -t "$2:$V" "$2:$V-amd64" "$2:$V-arm64" >&2
+            DIGEST=$(docker buildx imagetools inspect "$2:$V" --format '{{json .Manifest}}' | jq -r .digest)
+            [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "Нет digest из реестра" >&2; return 1; }
+            echo "$2@$DIGEST"
+          }
+          APP=$(publish today-crm "$REPO")
+          UPD=$(publish today-crm-updater "$REPO-updater")
           echo "APP=$APP" >> "$GITHUB_ENV"
           echo "UPD=$UPD" >> "$GITHUB_ENV"
       - name: Подпись cosign
@@ -81,5 +103,6 @@ jobs:
           test "$(jq -r .object.type <<<"$REF")" = tag || { echo "Тег без текста: ставьте git tag -a"; exit 1; }
           NOTES=$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$(jq -r .object.sha <<<"$REF")" -q .message)
           printf '%s\n\nОбразы:\n- %s\n- %s\n' "$NOTES" "$APP" "$UPD" > notes.md
+          # --latest=false: в ленту обновлений версия попадёт отдельной командой, после живой проверки (docs/UPDATES.md)
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --notes-file notes.md \
-            --title "today CRM ${GITHUB_REF_NAME#v}"
+            --latest=false --title "today CRM ${GITHUB_REF_NAME#v}"

@@ -1,31 +1,24 @@
 // Скорость и память переноса воронки (переезд из ОМА): поддельная выгрузка на 10 000 сделок, 15 000 контактов,
-// 3 000 компаний, 30 000 примечаний, 5 000 задач и 20 000 событий этапов ложится одной транзакцией в потоке записи.
-// Пороги: транзакция ≤ 60 с, куча потока ≤ 200 МБ (поток запускается с пределом 200 МБ: не уложился — упал бы).
+// 3 000 компаний, 30 000 примечаний, 5 000 задач и 20 000 событий этапов ложится одной транзакцией в дочернем процессе.
+// Пороги: весь перенос ≤ 60 с, память процесса ≤ 200 МБ.
 // Цифры замера — docs/dev/performance.md, «Переезд из ОМА». Идёт в выпуск через npm run test:speed.
-import { test, after } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import { createDb } from '../server/db.js';
-import { createJob, createMigrationTables, getJob, setStatus, updateJob } from '../server/migration/jobs.js';
-import { exportDir, startMigrationRunner } from '../server/migration/runner.js';
+import { openMigration, writeJson as write } from './migration-kit.mjs';
+import { peakMemory } from './workers.mjs';
 
-process.env.NODE_ENV = 'test';
 const N = { deals: 10_000, contacts: 15_000, companies: 3_000, notes: 30_000, tasks: 5_000 };
 const LIMIT_MS = 60_000;
 const LIMIT_MB = Number(process.env.MIGRATION_SPEED_MEMORY_MB) || 200;
-const root = fs.mkdtempSync(path.join(os.tmpdir(), 'today-crm-mig-speed-'));
-after(() => fs.rmSync(root, { recursive: true, force: true }));
 
 const T0 = 1_700_000_000;
 const text = i =>
   `Созвонились, обсудили условия по договору №${i}. Клиент просит прислать коммерческое предложение до пятницы, ` +
   `перезвонить после обеда. Контакт бухгалтерии уточнить.`;
-const write = (dir, name, data) => fs.writeFileSync(path.join(dir, `${name}.json`), JSON.stringify(data));
 
 function fakeExport(dir) {
-  fs.mkdirSync(path.join(dir, 'files'), { recursive: true });
   const users = Array.from({ length: 10 }, (_, i) => ({
     id: i + 1,
     name: `Сотрудник ${i + 1}`,
@@ -40,7 +33,7 @@ function fakeExport(dir) {
   ];
   write(dir, 'account', { task_types: [{ id: 1, name: 'Связаться' }], drive_url: 'https://drive-b.amocrm.ru' });
   write(dir, 'users', users);
-  write(dir, 'pipeline', { id: 7, name: 'Большая воронка', _embedded: { statuses } });
+  write(dir, 'pipeline', { id: 1, name: 'Большая воронка', _embedded: { statuses } });
   write(dir, 'custom_fields', {
     leads: [
       { id: 801, name: 'Источник', type: 'text' },
@@ -96,7 +89,7 @@ function fakeExport(dir) {
     id: 500_000 + i,
     name: `Сделка ${i}`,
     price: 10_000 + i,
-    pipeline_id: 7,
+    pipeline_id: 1,
     status_id: statuses[i % statuses.length].id,
     responsible_user_id: (i % 10) + 1,
     created_at: T0 + i * 60,
@@ -149,7 +142,7 @@ function fakeExport(dir) {
       entity_type: 'lead',
       created_at: l.created_at,
       created_by: l.responsible_user_id,
-      value_after: [{ lead_status: { id: 2001, pipeline_id: 7 } }],
+      value_after: [{ lead_status: { id: 2001, pipeline_id: 1 } }],
     });
     if (l.status_id !== 2001)
       events.push({
@@ -159,8 +152,8 @@ function fakeExport(dir) {
         entity_type: 'lead',
         created_at: l.created_at + 600,
         created_by: l.responsible_user_id,
-        value_before: [{ lead_status: { id: 2001, pipeline_id: 7 } }],
-        value_after: [{ lead_status: { id: l.status_id, pipeline_id: 7 } }],
+        value_before: [{ lead_status: { id: 2001, pipeline_id: 1 } }],
+        value_after: [{ lead_status: { id: l.status_id, pipeline_id: 1 } }],
       });
   }
   write(dir, 'companies', companies);
@@ -173,57 +166,29 @@ function fakeExport(dir) {
   return { events: events.length };
 }
 
-test('перенос воронки 10 000 сделок одной транзакцией: ≤ 60 с, куча потока ≤ 200 МБ', async () => {
-  const dataDir = fs.mkdtempSync(path.join(root, 'data-'));
-  const db = createDb(path.join(dataDir, 'crm.db'));
-  createMigrationTables(db);
-  const ownerId = Number(
-    db
-      .prepare("INSERT INTO users (name,email,password_hash,role_id) VALUES ('Владелец','owner@example.test','x:y',1)")
-      .run().lastInsertRowid,
-  );
-  const id = createJob(db, { ownerId, accountUrl: 'https://agency.amocrm.ru', token: 'speed-token' });
-  updateJob(db, id, {
-    settings_json: {
-      pipelines: [{ id: 7, name: 'Большая воронка', archive: false }],
-      loose: false,
-      files: 'none',
-      users: {},
-    },
-  });
-  const made = fakeExport(exportDir(dataDir, id, 7));
+test('перенос воронки 10 000 сделок одной транзакцией: ≤ 60 с, память процесса ≤ 200 МБ', async () => {
+  const crm = await openMigration('speed', { env: { MIGRATION_PIPELINE_LIMIT_MS: String(LIMIT_MS * 2) } });
+  await crm.connect();
+  await crm.plan({ pipelines: [{ id: 1 }], loose: false, files: 'none', users: {} });
+  // План — по маленькой воронке поддельной ОМА, а переносится большая: процесс читает папку выгрузки заново.
+  const dir = crm.exportDir(1);
+  const made = fakeExport(dir);
   const bytes = fs
-    .readdirSync(exportDir(dataDir, id, 7))
+    .readdirSync(dir)
     .filter(f => f.endsWith('.json'))
-    .reduce((sum, f) => sum + fs.statSync(path.join(exportDir(dataDir, id, 7), f)).size, 0);
-  setStatus(db, id, ['connected'], 'planned');
+    .reduce((sum, f) => sum + fs.statSync(path.join(dir, f)).size, 0);
 
-  let outcome = null;
-  const runner = startMigrationRunner({
-    db,
-    dataDir,
-    uploadDir: path.join(dataDir, 'uploads'),
-    memoryMb: LIMIT_MB,
-    pipelineLimitMs: LIMIT_MS * 2,
-    pauseMs: 0,
-    purgeEveryMs: 0,
-    hooks: { afterWorker: (_key, o) => void (outcome = o) },
-  });
+  const memory = peakMemory(crm.pid, '--migrate');
   const started = performance.now();
-  await runner.startLoad(id);
+  await crm.start('done', LIMIT_MS * 2);
   const wall = Math.round(performance.now() - started);
-  runner.stop();
+  const peak = await memory.stop();
 
-  const job = getJob(db, id);
-  assert.ok(outcome?.result, `поток не уложился: ${JSON.stringify(outcome)}`);
-  assert.equal(job.status, 'done', job.error);
-  const report = JSON.parse(job.report_json);
-  const p = report.pipelines[0];
+  const p = crm.report().pipelines[0];
+  assert.equal(p.state, 'done', p.error);
   console.log(
     `перенос воронки: выгрузка ${Math.round(bytes / 1048576)} МБ JSON, событий ${made.events}; ` +
-      `транзакция ${outcome.stats.ms} мс (перенос ${outcome.result.loadMs} мс), всего ${wall} мс; ` +
-      `куча потока к концу ${outcome.stats.heapMb} МБ, пик занятой по точкам ${outcome.stats.peakUsedMb} МБ, предел ${LIMIT_MB} МБ; ` +
-      `counts ${JSON.stringify(p.counts)}`,
+      `всего ${wall} мс; пик памяти процесса ${peak} МБ, предел ${LIMIT_MB} МБ; counts ${JSON.stringify(p.counts)}`,
   );
   assert.equal(p.counts.deals, N.deals);
   assert.equal(p.counts.notes + p.counts.calls, N.notes);
@@ -232,7 +197,6 @@ test('перенос воронки 10 000 сделок одной транза�
     p.verify.rows.filter(row => !row.ok),
     [],
   );
-  assert.ok(outcome.stats.ms <= LIMIT_MS, `транзакция ${outcome.stats.ms} мс > ${LIMIT_MS}`);
-  assert.ok(outcome.stats.heapMb <= LIMIT_MB, `куча ${outcome.stats.heapMb} МБ > ${LIMIT_MB}`);
-  db.close();
+  assert.ok(wall <= LIMIT_MS, `перенос ${wall} мс > ${LIMIT_MS}`);
+  assert.ok(peak > 0 && peak <= LIMIT_MB, `память ${peak} МБ > ${LIMIT_MB}`);
 });

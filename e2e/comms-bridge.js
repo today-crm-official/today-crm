@@ -1,7 +1,7 @@
 // Мостик звонков и переписки в автотестах: подключения телефонии и переписки заводятся через API
 // настроек, события приходят по ключу подключения в /api/v1. Тесты с мостиком — commsTest (e2e/fixtures.js): идут
 // по одному на сервер, после каждого подключения удаляются и выключаются (cleanBridges в afterEach файла)
-import Database from 'better-sqlite3';
+import Database from '../scripts/lib/sqlite.mjs';
 import { e2eDbPath } from '../scripts/e2e-paths.mjs';
 import { expect, uniqueName, uniquePhone } from './fixtures.js';
 

@@ -5,7 +5,8 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import Database from 'better-sqlite3';
+import { createDb } from './crm-kit.mjs';
+import Database from '../scripts/lib/sqlite.mjs';
 
 test('демо: группа «НАПРАВЛЕНИЯ» из трёх воронок после двух демо-воронок, избранное гостя', () => {
   const dir = mkdtempSync(join(tmpdir(), 'today-crm-demo-groups-'));
@@ -48,7 +49,6 @@ test('демо: favoriteDemo отмечает гостю входящие зая
     const dbPath = join(dir, 'demo.db');
     for (const script of ['scripts/seed-reports-demo.mjs', 'scripts/demo-groups.mjs'])
       assert.equal(spawnSync(process.execPath, [script, dbPath]).status, 0);
-    const { createDb } = await import('../server/db.js');
     const { favoriteDemo } = await import('../scripts/demo-groups.mjs');
     const db = createDb(dbPath);
     const guest = db

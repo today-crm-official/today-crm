@@ -6,20 +6,21 @@
 // с итогом) и переписка с ответом на сообщение, фото и сообщением без доставки; во «Входящих» — три заявки: из звонка
 // и из двух сообщений. Записи звонков — demo:<файл> из deploy/demo/recordings/ (scripts/make-demo-media.mjs), фото —
 // deploy/demo/files/. Номера — вымышленные (495 010-хх-хх), ники — вымышленные. Только вымышленные данные.
-// Каждой строке переписки пишется conv_key (server/comms/thread-key.js), иначе окно чата её не найдёт.
+// Каждой строке переписки пишется conv_key (scripts/lib/thread-key.mjs), иначе окно чата её не найдёт.
 // Запускает public-demo.mjs после выбора сделок гостя; отдельно: node scripts/demo-comms.mjs <демо-база.db>
 // Почта: seedDemoMail — ящик sales@demo-firma.ru (подключение «Почта») и вымышленные цепочки писем
 // в тех же сделках: КП и ответ клиента с файлом, письмо с копией, письмо без доставки. Адреса — @kedr-demo.ru
-// и подобные вымышленные; у контакта без почты она дописывается. Письма пишутся через saveMail (как от мостика).
+// и подобные вымышленные; у контакта без почты она дописывается. Письма пишутся строками того же вида, что от мостика.
 import { randomBytes } from 'node:crypto';
 import { statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { CALLBACK_TITLE } from '../server/comms/api.js';
-import { threadKey, useThreadSecret } from '../server/comms/thread-key.js';
-import { mailInput, saveMail } from '../server/comms/mail.js';
+import { openCrm } from './lib/crm.mjs';
+import { threadKeys } from './lib/thread-key.mjs';
 
 const MIN = 60000;
+// название задачи — то же, что сервер ставит на пропущенный звонок (rust/crates/crm-core/src/comms.rs)
+const CALLBACK = 'Перезвонить: пропущенный звонок';
 const sql = ms => new Date(ms).toISOString().slice(0, 19).replace('T', ' ');
 const sizeOf = name => statSync(new URL(`../deploy/demo/files/${name}`, import.meta.url)).size;
 
@@ -131,6 +132,7 @@ const handleOf = (name, index) =>
   `@demo_${['ivan', 'olga', 'maxim', 'elena', 'artem', 'nina', 'pavel', 'vera'][index % 8]}_${index + 1}`;
 
 export function seedDemoComms(db) {
+  const threadKey = threadKeys(db);
   const managers = db
     .prepare("SELECT u.id FROM users u JOIN roles r ON r.id=u.role_id WHERE r.kind='staff' ORDER BY u.id")
     .pluck()
@@ -264,23 +266,9 @@ export function seedDemoComms(db) {
         for (const spec of CALLS[callKey]) {
           call({ ...ctx, peer: deal.contact_phone }, spec);
           if (spec[2] === 'missed') {
-            task.run(
-              CALLBACK_TITLE,
-              'Связаться',
-              new Date(now - spec[0] * MIN).toISOString(),
-              0,
-              0,
-              deal.id,
-              owner,
-              null,
-            );
+            task.run(CALLBACK, 'Связаться', new Date(now - spec[0] * MIN).toISOString(), 0, 0, deal.id, owner, null);
             const name = db.prepare('SELECT name FROM users WHERE id=?').pluck().get(owner) || '';
-            event.run(
-              deal.id,
-              null,
-              `Поставлена важная задача «${CALLBACK_TITLE}» — ${name}`,
-              sql(now - spec[0] * MIN),
-            );
+            event.run(deal.id, null, `Поставлена важная задача «${CALLBACK}» — ${name}`, sql(now - spec[0] * MIN));
           }
         }
       }
@@ -423,6 +411,7 @@ function seeded(seed) {
 }
 
 export function seedDemoBulk(db, { links, deals: curated, managers }, share = 0.6) {
+  const threadKey = threadKeys(db);
   const rnd = seeded(20261207);
   const pick = list => list[Math.floor(rnd() * list.length)];
   const between = (lo, hi) => lo + Math.floor(rnd() * (hi - lo + 1));
@@ -617,6 +606,12 @@ const pdf = title =>
   );
 
 export function seedDemoMail(db, { deals, managers, pipeline }) {
+  const threadKey = threadKeys(db);
+  const letter = db.prepare(`INSERT INTO deal_communications
+    (deal_id,user_id,kind,direction,subject,body,created_at,source,integration_id,external_id,channel,peer,conv_key,
+     contact_id,status,thread_key,meta_json,seen_at,error_text)
+    VALUES (@deal,@user,'email',@direction,@subject,@body,@at,'integration',@link,@id,'email',@peer,@conv,@contact,
+     @status,@thread,@meta,@seen,@error)`);
   const endpoint = Number(
     db
       .prepare('INSERT INTO webhook_endpoints (name,url,secret,events_json,active) VALUES (?,?,?,?,1)')
@@ -641,7 +636,8 @@ export function seedDemoMail(db, { deals, managers, pipeline }) {
         MAILBOX,
       ).lastInsertRowid,
   );
-  const link = db.prepare('SELECT * FROM integration_links WHERE id=?').get(linkId);
+  // один ящик — один разговор, как у сервера
+  const conversation = threadKey(linkId, 'email', MAILBOX);
   const uploads = process.env.UPLOAD_DIR || '';
   const attach = db.prepare(
     `INSERT INTO attachments (entity_type,entity_id,user_id,filename,mime_type,byte_size,stored_name,created_at)
@@ -665,44 +661,54 @@ export function seedDemoMail(db, { deals, managers, pipeline }) {
           .prepare('SELECT name FROM users WHERE id=?')
           .pluck()
           .get(deal.owner_id || managers[0]) || '';
-      const client = `${contact?.name || ''} <${address}>`;
-      const colleague = spec.colleague ? `${spec.colleague[0]} <${spec.colleague[1]}@${spec.domain}>` : null;
+      const colleague = spec.colleague
+        ? { name: spec.colleague[0], address: `${spec.colleague[1]}@${spec.domain}` }
+        : null;
       const ids = [];
       for (const [back, dir, subject, text, extra = {}] of spec.items) {
         const incoming = dir === 'in';
         const id = `demo-${++seq}.${now.toString(36)}@${incoming ? spec.domain : 'demo-firma.ru'}`;
-        const saved = saveMail(
-          db,
-          link,
-          mailInput(link, {
-            channel: 'email',
+        const at = sql(now - back * MIN);
+        const status = incoming ? null : extra.status || 'sent';
+        const person = { name: contact?.name || '', address };
+        const from = incoming ? person : { name: owner, address: MAILBOX };
+        const saved = Number(
+          letter.run({
+            deal: deal.id,
+            user: incoming ? null : deal.owner_id || managers[0],
             direction: incoming ? 'incoming' : 'outgoing',
-            message_id: id,
-            from: incoming ? client : `${owner} <${MAILBOX}>`,
-            to: incoming ? [MAILBOX] : [client],
-            cc: extra.cc && colleague ? [colleague] : [],
             subject,
-            text: text.replaceAll('{client}', firstName(contact?.name)).replaceAll('{owner}', firstName(owner)),
-            sent_at: Math.floor((now - back * MIN) / 1000),
-            in_reply_to: ids.at(-1) || null,
-            references: ids,
-            deal_id: deal.id,
-            manager: incoming ? undefined : deal.owner_id || managers[0],
-            ...(incoming ? {} : { status: extra.status || 'sent', error: extra.error }),
-          }),
+            body: text.replaceAll('{client}', firstName(contact?.name)).replaceAll('{owner}', firstName(owner)),
+            at,
+            link: linkId,
+            id,
+            peer: address,
+            conv: conversation,
+            contact: deal.contact_id,
+            status,
+            thread: ids[0] || id,
+            meta: JSON.stringify({
+              from,
+              to: [incoming ? { name: '', address: MAILBOX } : person],
+              cc: extra.cc && colleague ? [colleague] : [],
+              message_id: id,
+              in_reply_to: ids.at(-1) || null,
+              references: ids,
+            }),
+            // новое — только входящее письмо, которое ещё не открывали
+            seen: !incoming ? at : extra.seen === false ? null : sql(now - back * MIN + MIN),
+            error: status === 'failed' ? extra.error || null : null,
+          }).lastInsertRowid,
         );
         ids.push(id);
-        if (!saved.id) continue;
-        if (incoming && extra.seen !== false)
-          db.prepare('UPDATE deal_communications SET seen_at=? WHERE id=?').run(sql(now - back * MIN + MIN), saved.id);
-        if (extra.file && uploads && saved.deal_id) {
+        if (extra.file && uploads) {
           const [name, title] = extra.file;
           const data = name.endsWith('.pdf') ? pdf(title) : Buffer.from(title + '\n', 'utf8');
           const stored = randomBytes(16).toString('hex');
           writeFileSync(join(uploads, stored), data, { mode: 0o600 });
           const file = Number(
             attach.run(
-              saved.deal_id,
+              deal.id,
               name,
               name.endsWith('.pdf') ? 'application/pdf' : 'text/plain',
               data.length,
@@ -712,7 +718,7 @@ export function seedDemoMail(db, { deals, managers, pipeline }) {
           );
           db.prepare(
             "UPDATE deal_communications SET attachments_json=json_insert(attachments_json,'$[#]',CAST(? AS INTEGER)) WHERE id=?",
-          ).run(file, saved.id);
+          ).run(file, saved);
         }
       }
       used.push(deal.id);
@@ -728,9 +734,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
     console.error('Укажите демо-базу: node scripts/demo-comms.mjs demo.db');
     process.exit(1);
   }
-  const { createDb } = await import('../server/db.js');
-  const db = createDb(path);
-  useThreadSecret(db);
+  const db = openCrm(path);
   const seeded = seedDemoComms(db);
   const mail = seedDemoMail(db, seeded);
   console.log(

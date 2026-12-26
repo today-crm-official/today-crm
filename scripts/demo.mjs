@@ -1,38 +1,44 @@
 // Демонстрационный сервер today CRM: во временной папке поднимает настоящее приложение, наполняет его вымышленными
 // данными и отдаёт наружу через прокси с готовой сессией администратора. С PUBLIC_DEMO_READ_ONLY=1 записи закрыты.
 // Запуск: npm run build, затем node scripts/demo.mjs (порт DEMO_PORT, адрес DEMO_HOST).
-// node scripts/demo.mjs --export <папка> только сохраняет базу today-crm.db и вложения uploads/ в папку и завершается:
-// так демо-данные попадают в сборку настольного приложения (desktop/prepare.js --demo).
 import { createServer } from 'node:http';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import Database from 'better-sqlite3';
+import { openCrm, startCrm } from './lib/crm.mjs';
+import { freePort } from './lib/free-port.mjs';
+import { staffRole } from './lib/roles.mjs';
 
 const root = resolve(import.meta.dirname, '..');
-const exportFlag = process.argv.indexOf('--export');
-const exportDir = exportFlag === -1 ? undefined : process.argv[exportFlag + 1];
-if (exportFlag !== -1 && !exportDir) {
-  console.error('Укажите папку: node scripts/demo.mjs --export <папка>');
-  process.exit(1);
-}
-if (!exportDir && !existsSync(join(root, 'dist/index.html'))) {
+if (!existsSync(join(root, 'dist/index.html'))) {
   console.error('Сначала соберите интерфейс: npm run build');
   process.exit(1);
 }
 
 const workDir = mkdtempSync(join(tmpdir(), 'today-crm-demo-'));
-process.env.DATABASE_PATH = join(workDir, 'demo.db');
-process.env.UPLOAD_DIR = join(workDir, 'uploads');
-process.env.NODE_ENV = 'test';
-process.env.TODAY_CRM_WEBHOOK_WORKER = '1';
+const database = join(workDir, 'demo.db');
+const uploads = join(workDir, 'uploads');
+mkdirSync(uploads);
+// роль менеджеров демо — до запуска: пока CRM работает, в базу пишет только она
+const db = openCrm(database);
+const managerRole = staffRole(db);
+db.close();
 
-const { app, db } = await import('../server/index.js');
-const { roleForOld } = await import('../server/access/migrate.js');
-
-const inner = app.listen(0, '127.0.0.1');
-await new Promise(done => inner.once('listening', done));
-const innerUrl = `http://127.0.0.1:${inner.address().port}`;
+const crm = await startCrm({
+  database,
+  uploads,
+  port: await freePort(),
+  stdio: 'ignore',
+  // наполнение шлёт сотни запросов подряд от одного человека: предел частоты с запасом
+  env: { RATE_LIMIT_RPS: '500', RATE_LIMIT_BURST: '2000' },
+});
+let stopping = false;
+crm.exited.then(() => {
+  if (stopping) return;
+  console.error('Сервер CRM остановился');
+  process.exit(1);
+});
+const innerUrl = crm.base;
 let session = '';
 
 async function call(path, method = 'GET', payload) {
@@ -189,9 +195,8 @@ async function createTeam() {
   });
   await call('/settings', 'PATCH', { name: 'Демо CRM' });
   const group = await call('/user-groups', 'POST', { name: 'Отдел продаж' });
-  const roleId = roleForOld(db, { role: 'member' });
   const addUser = (name, email) =>
-    call('/users', 'POST', { name, email, password: DEMO_PASSWORD, role_id: roleId, group_id: group.id });
+    call('/users', 'POST', { name, email, password: DEMO_PASSWORD, role_id: managerRole, group_id: group.id });
   const anna = await addUser('Анна Сергеева', 'anna@demo.example');
   const ilya = await addUser('Илья Морозов', 'ilya@demo.example');
   return { admin, team: [anna, ilya] };
@@ -379,38 +384,18 @@ async function seed() {
   await createHistory({ deals, companies, pipeline });
 }
 
-function closeInner() {
-  inner.closeAllConnections();
-  inner.close();
-  db.close();
+async function closeInner() {
+  stopping = true;
+  await crm.stop();
   rmSync(workDir, { recursive: true, force: true });
 }
 
 try {
   await seed();
 } catch (err) {
-  closeInner();
+  await closeInner();
   console.error(err);
   process.exit(1);
-}
-
-// Копия для чужих компьютеров: без сессий входа, ссылок отмены и секрета подписи курсоров переписки (сервер создаст
-// его заново). comms_thread_secret остаётся: по нему уже посчитаны ключи разговоров, а номера в демо вымышлены.
-if (exportDir) {
-  const target = resolve(exportDir);
-  rmSync(target, { recursive: true, force: true });
-  mkdirSync(target, { recursive: true });
-  const file = join(target, 'today-crm.db');
-  db.prepare('VACUUM INTO ?').run(file);
-  if (existsSync(process.env.UPLOAD_DIR)) cpSync(process.env.UPLOAD_DIR, join(target, 'uploads'), { recursive: true });
-  closeInner();
-  const copy = new Database(file);
-  copy.exec(
-    "DELETE FROM sessions; DELETE FROM undo_actions; DELETE FROM app_settings WHERE key = 'comms_cursor_secret'; VACUUM;",
-  );
-  copy.close();
-  console.log(`Демо-данные сохранены: ${target}`);
-  process.exit(0);
 }
 
 // ---------- прокси наружу ----------
@@ -475,10 +460,10 @@ const port = Number(process.env.DEMO_PORT) || 3002;
 const host = process.env.DEMO_HOST || '127.0.0.1';
 proxy.listen(port, host, () => console.log(`today CRM, демо: http://${host}:${port} (только вымышленные данные)`));
 
-function shutdown() {
+async function shutdown() {
   proxy.closeAllConnections();
   proxy.close();
-  closeInner();
+  await closeInner();
   process.exit(0);
 }
 process.once('SIGINT', shutdown);

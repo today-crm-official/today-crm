@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { peek, startApi, uniq } from './api-harness.mjs';
+import { createDb } from './crm-kit.mjs';
 
 const api = await startApi('restart');
 const { admin, db } = api;
@@ -45,7 +46,6 @@ test('после перезапуска на месте группа, сделк
   await admin.get(`/deals/${deal.id}`, 401);
 
   db.close();
-  const { createDb } = await import('../server/db.js');
   const databaseFile = process.env.DATABASE_PATH;
   const reopened = createDb(databaseFile);
   try {

@@ -1,12 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { startApi } from './api-harness.mjs';
-import { fillMessageTemplate } from '../src/message-template.js';
-import { settingsSections } from '../src/settings-sections.js';
+import { fillMessageTemplate } from '../src/message-template.ts';
+import { settingsSections } from '../src/settings-sections.ts';
+import { roleForRights } from './crm-kit.mjs';
 
 const api = await startApi('comms-templates');
 const { admin, db } = api;
-const { roleForRights } = await import('../server/access/migrate.js');
 const path = '/settings/message-templates';
 const example = { name: 'Приветствие', text: 'Здравствуйте, {имя}! Я {менеджер}.', sort_order: 2 };
 

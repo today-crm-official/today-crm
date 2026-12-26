@@ -1,44 +1,48 @@
 {
   "name": "today-crm",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "private": true,
   "type": "module",
   "license": "AGPL-3.0-only",
   "engines": {
-    "node": ">=22.12.0"
+    "node": ">=24.3.0"
   },
   "scripts": {
-    "dev": "concurrently -k \"node --env-file-if-exists=.env --watch server/index.js\" \"vite --host 127.0.0.1\"",
+    "dev": "concurrently -k \"node scripts/crm.mjs --build\" \"vite --host 127.0.0.1\"",
+    "build:telegram": "node connectors/telegram/build/compile.mjs",
     "build": "vite build && vite build -c vite.embed.config.js --logLevel warn",
-    "start": "NODE_ENV=production node --env-file-if-exists=.env server/index.js",
+    "start": "NODE_ENV=production node scripts/crm.mjs",
     "demo": "node scripts/demo.mjs",
-    "backup": "node --env-file-if-exists=.env scripts/backup.mjs create",
-    "backup:verify": "node scripts/backup.mjs verify",
-    "backup:restore": "node --env-file-if-exists=.env scripts/backup.mjs restore",
+    "backup": "node scripts/crm.mjs backup create",
+    "backup:verify": "node scripts/crm.mjs backup verify",
+    "backup:restore": "node scripts/crm.mjs backup restore",
+    "pretest": "node scripts/check-telegram-node.mjs",
     "test": "node --test tests/*.test.js",
+    "test:http": "node tests/run-http.mjs",
     "test:speed": "node --test tests/*.speed.js",
-    "test:import": "python3 -I tools/import/test_sheet.py && python3 -I tools/import/test_phones.py && python3 -I tools/import/test_user_roles.py",
     "test:e2e": "playwright test",
     "e2e:flaky": "E2E_FLAKY=1 playwright test --grep @flaky",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "lint": "eslint ."
+    "lint": "eslint .",
+    "typecheck": "tsc --noEmit && tsc -p connectors/telegram"
   },
   "dependencies": {
-    "better-sqlite3": "^12.4.1",
-    "express": "^5.1.0",
-    "path-to-regexp": "^8.4.2",
     "react": "^19.2.0",
     "react-dom": "^19.2.0"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
     "@playwright/test": "^1.65.0",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
     "concurrently": "^9.2.1",
     "eslint": "10.14.0",
     "eslint-plugin-react-hooks": "7.1.1",
     "globals": "17.14.0",
     "prettier": "3.9.10",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.77.0",
     "vite": "^7.3.0"
   },
   "overrides": {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { entityHistoryItems } from '../src/entity-history-filter.js';
+import { entityHistoryItems } from '../src/entity-history-filter.ts';
 
 const contactCard = {
   created_at: '2026-10-01 08:30:00',

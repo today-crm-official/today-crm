@@ -1,14 +1,46 @@
-// Помощники тестов загрузки: сервер на временной базе, вымышленные поля и воронка «Образец»,
-// расчёт плана движком прямо в основном потоке (computePlan) от имени выбранного сотрудника.
+// Помощники тестов загрузки: сервер на временной базе, вымышленные поля и воронка «Образец», план и применение
+// личным ключом MCP выбранного сотрудника — тем же путём, каким таблицу загружает агент.
+import assert from 'node:assert/strict';
 import { startServer } from './access-helpers.mjs';
+import { personalKey } from './crm-kit.mjs';
 
-export async function setupImport(prefix = 'import-engine') {
-  const ctx = await startServer(prefix);
-  const { db } = ctx;
-  const { importGrant } = await import('../server/access/policy.js');
-  const { parseSettings } = await import('../server/import/settings.js');
-  const { registerImportFunctions } = await import('../server/import/db-functions.js');
-  const { computePlan } = await import('../server/import/run.js');
+// План и применение таблицы ключом MCP: call — запросы к /api, по умолчанию загружает сотрудник adminId.
+export function importRuns(db, call, adminId) {
+  const keys = new Map();
+  const keyOf = user => {
+    if (!keys.has(user)) {
+      keys.set(user, personalKey(db, user, 'mcp'));
+    }
+    return keys.get(user);
+  };
+
+  // kind, settings, rows; opts: user (id сотрудника с правом api.mcp, по умолчанию админ), apply.
+  // Ответ — итог расчёта: { summary, problems, problemTotal, warnings, samples, planId, blocked, committed }
+  return async (kind, settings, rows, { user = adminId, apply = false } = {}) => {
+    const send = (path, body) => call('', 'POST', '/import/plans' + path, body, keyOf(user));
+    const planned = await send('', { kind, settings, rows, done: true });
+    assert.equal(planned.status, 200, JSON.stringify(planned.body));
+    const plan = planned.body;
+    const { plan_id: planId, summary, samples, problems, problems_total: problemTotal, warnings } = plan;
+    const result = { planId, summary, samples, problems, problemTotal, warnings };
+    const blocked = plan.status === 'blocked';
+    if (!blocked) assert.equal(plan.status, 'ready', JSON.stringify(plan));
+    if (blocked || !apply) {
+      // незакрытых планов у сотрудника не больше пяти
+      assert.equal((await send(`/${planId}/cancel`, {})).status, 200);
+      return { ...result, blocked, committed: false };
+    }
+    const applied = await send(`/${planId}/apply`, {});
+    assert.equal(applied.status, 200, JSON.stringify(applied.body));
+    assert.equal(applied.body.status, 'applied', JSON.stringify(applied.body));
+    const { result: done, samples: written, warnings: said } = applied.body;
+    return { ...result, summary: done.summary, samples: written, warnings: said, blocked: false, committed: true };
+  };
+}
+
+export async function setupImport(prefix = 'import-engine', env = {}) {
+  const ctx = await startServer(prefix, { IMPORT_WAIT_COMPUTE_MS: '15000', ...env });
+  const { db, call } = ctx;
   const adminId = db.prepare("SELECT id FROM users WHERE email='admin@example.test'").pluck().get();
   const field = (entity, name, type = 'text', api = 0) =>
     Number(
@@ -29,25 +61,7 @@ export async function setupImport(prefix = 'import-engine') {
     );
     return pid;
   };
-  const columnsOf = rows => [...new Set(rows.flatMap(r => Object.keys(r)))];
-
-  // kind, settings, rows; opts: user (id сотрудника, по умолчанию админ), apply, planId, grant (готовый допуск)
-  const run = (kind, rawSettings, rows, { user = adminId, apply = false, planId = 1, grant, via = 'mcp' } = {}) => {
-    const parsed = parseSettings(kind, rawSettings);
-    if (!parsed.settings) throw new Error('настройки: ' + parsed.errors.join('; '));
-    const g = grant ?? importGrant({ user: { id: user }, via });
-    registerImportFunctions(db, { actor: user, quiet: kind === 'new_deals' });
-    return computePlan({
-      db,
-      kind,
-      planId,
-      settings: parsed.settings,
-      grant: g,
-      rows,
-      columns: columnsOf(rows),
-      apply,
-    });
-  };
+  const run = importRuns(db, call, adminId);
   const count = table => db.prepare(`SELECT COUNT(*) FROM ${table}`).pluck().get();
-  return { ...ctx, adminId, field, pipeline, run, count, importGrant, columnsOf };
+  return { ...ctx, adminId, field, pipeline, run, count };
 }

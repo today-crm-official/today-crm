@@ -277,13 +277,13 @@ test('теги в карточке доски: своей строкой, «ещ
   const [stage] = await api.stages();
   const name = uniqueName('Много тегов');
   const tags = [
-    'КРЕДО',
+    'КЕДР',
     'E-commerce',
-    'Teamly - Волна1',
-    'DiContext-Волна1',
+    'Рассылка - Волна1',
+    'Звонки-Волна1',
     'написали в ЛС',
-    'Атвинта-школы',
-    'из Атланты Сити',
+    'Проект-школы',
+    'из Старой Базы',
   ];
   await api.createDeal(name, stage.id, { tags: tags.join(', ') });
   await page.goto(`/deals?pipeline=${stage.pipeline_id}`);

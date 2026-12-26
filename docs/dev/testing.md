@@ -4,29 +4,74 @@
 
 ## Юнит- и серверные тесты
 
+Для полного набора нужен Node.js 22.18+ в ветке 22 или 24.3 и новее. На 22.12 `npm test`
+сразу сообщает о несовместимости с TypeScript в мосте Telegram и завершается с кодом 1.
+Установите зависимости командой `npm ci` в корне. Для проверки типов и работы с мостом
+выполните также `npm ci --prefix connectors/telegram`.
+
+Соберите программу CRM: тесты проверяют её, запасного сервера нет.
+
 ```bash
+(cd rust && cargo build --release -p crm-server)
 npm test                              # все, кроме скорости: node --test tests/*.test.js
 npm run test:speed                    # тесты скорости: tests/*.speed.js
 node --test tests/phone-mask.test.js  # один файл
+(cd rust && cargo test --workspace)   # тесты рядом с кодом Rust
 ```
 
-Серверный тест поднимает приложение на временной базе и ходит в него `fetch`. Каркас:
+Программу тесты берут из `rust/target/release/today-crm-server`. Другую задаёт `TODAY_CRM_TEST_SERVER` — путь или команда
+оболочки. Нет программы — тест падает с подсказкой, как её собрать. После правки Rust соберите её заново: сами тесты этого
+не делают.
+
+Сверка загрузки таблиц и переезда входит в `npm test` и в шаг CI «Юнит-тесты». Тесты читают
+[снимки на вымышленных данных](loaders.md#снимки-для-проверки) и запускают движки сервера без Python.
+Случаи для старых схем прав, которые сервер при переезде не поддерживает, в эту сверку не входят.
+
+### Тест сервера
+
+Тест поднимает программу на временной базе, ходит в неё `fetch` и при необходимости читает и правит ту же базу:
 
 ```js
-const directory = mkdtempSync(join(tmpdir(), 'my-test-'));
-process.env.DATABASE_PATH = join(directory, 'crm.db');
-process.env.UPLOAD_DIR = join(directory, 'uploads');
-process.env.NODE_ENV = 'test';
-const { app, db } = await import('../server/index.js');
-const server = app.listen(0, '127.0.0.1');
-// … POST /api/setup, запросы, проверки …
-server.close();
-db.close();
-rmSync(directory, { recursive: true, force: true });
+import { cookieClient, openServer } from './api-harness.mjs';
+
+const { db, base } = await openServer('my-test'); // base — адрес вместе с /api, свои переменные — вторым параметром
+const call = cookieClient(base);
+await call('/setup', 'POST', { name: 'Админ', email: 'a@example.test', password: 'passphrase-1' });
 ```
 
-Каждый файл `node --test` запускает в своём процессе, поэтому у каждого теста своя база. Пример —
-`tests/contact-phones.test.js`.
+Вызывайте `openServer` на верхнем уровне файла, не в `before()`: он сам закрывает сервер после тестов файла, а внутри
+`before` закрыл бы сразу. Каждый файл `node --test` запускает в своём процессе, поэтому у каждого своя база.
+
+| Помощник                 | Что даёт                                                                                   |
+| ------------------------ | ------------------------------------------------------------------------------------------ |
+| `tests/api-harness.mjs`  | `openServer`, `openSeeded` — сервер на большой вымышленной базе, `startApi`, `cookieClient` |
+| `tests/crm-kit.mjs`      | `createDb` — база, подготовленная самой программой; права, ключи, сеансы мимо страницы входа |
+| `tests/sql-trace.mjs`    | какие запросы сервер отправил базе и их планы                                               |
+| `tests/http-process.mjs` | запуск и остановка программы                                                               |
+
+Помощник запускает программу из корня проекта с `HOST=127.0.0.1`, свободным `PORT`, `NODE_ENV=test`, путями
+`DATABASE_PATH` и `UPLOAD_DIR` во временной папке и настройками теста. Сервер должен подготовить базу SQLite в режиме WAL и
+за 15 секунд ответить на `GET /api/status` кодом 2xx. После тестов помощник посылает группе процессов `SIGTERM`, через
+2 секунды — `SIGKILL`, если она ещё работает, и удаляет папку. Файл теста упал при загрузке — сервер останавливается тоже.
+
+Запрос, на который у сервера нет ответа, он пишет в stderr строкой «Нет ответа»:
+
+```bash
+TODAY_CRM_TEST_SERVER="rust/target/release/today-crm-server 2>>/tmp/miss.log" npm run test:http
+grep "Нет ответа" /tmp/miss.log
+```
+
+Что получает клиент в этом случае и правила адреса клиента — в [описании сервера](rust-port.md#неизвестный-адрес).
+`npm run test:http` запускает только тесты, которые ходят в сервер: им проверяют чужую сборку.
+[Список файлов](../../tests/http-files.json) сверяет `tests/http-harness.test.js`.
+
+### Где проверять новое
+
+Внутреннюю функцию сервера проверяйте тестом Rust рядом с ней, ответ маршрута — тестом HTTP. Отчёты считают от «сейчас»,
+поэтому их цифры проверяет `rust/crates/crm-server/src/heavy/report/recorded.rs`: сценарий SQL с запросами и временем в
+`rust/crates/crm-server/fixtures/reports/*.sql`, рядом записанные ответы прежнего сервера.
+Ответы простых функций прежнего сервера — `rust/crates/crm-core/fixtures/node.jsonl`.
+Что стало с каждым тестом прежнего сервера — [журнал](tests-ledger.md).
 
 ### Переменные окружения в тестах
 
@@ -35,6 +80,11 @@ rmSync(directory, { recursive: true, force: true });
 - `TODAY_CRM_WEBHOOK_TICK=0` выключает такт очереди раз в 5 секунд: событие доходит до приёмника только немедленной
   доставкой (`deliverNow`), и тест проверяет именно её (`tests/comms-actions.test.js`). Только для тестов, на боевом
   сервере её не задают.
+- `TODAY_CRM_IDLE_TICK=0` и `TODAY_CRM_MAINTENANCE_TICK=0` выключают такт простоя сделок и ночное обслуживание.
+  На боевом сервере их не задают. При `NODE_ENV=test` тактов нет, пока тест не задаст период сам:
+  `TODAY_CRM_IDLE_TICK_MS` — простой сделок, `TODAY_CRM_MAILING_TICK_MS` — рассылки, `TODAY_CRM_LEAD_TICK_MS` — возврат
+  отложенных заявок.
+- `TODAY_CRM_SQL_TRACE` — файл, куда сервер при `NODE_ENV=test` дописывает каждый выполненный запрос SQL.
 - `TODAY_CRM_WEBHOOK_ALLOWED_HOSTS` и `TODAY_CRM_COMMS_MEDIA_ALLOWED_HOSTS` тесты ставят в `127.0.0.1`, чтобы вебхуки
   и запись звонка ходили на приёмник теста на этом же компьютере.
 
@@ -66,8 +116,31 @@ npm run test:e2e -- --project chromium          # один браузер
 npx playwright test e2e/contact-phones.spec.js  # один файл
 ```
 
-Для каждого браузера `scripts/e2e-server.mjs` поднимает свой сервер (порты 3201 и следующие) со свежей демо-базой
-и тестовым администратором. Рабочие данные тесты не трогают. Если на 3201 уже что-то запущено, остановите это.
+Для каждого браузера `scripts/e2e-server.mjs` поднимает свой сервер со свежей демо-базой и двумя тестовыми
+администраторами. Рабочие данные тесты не трогают. Chromium занимает `E2E_PORT_BASE + 1`, WebKit — `E2E_PORT_BASE + 2`
+(по умолчанию 3201 и 3202). Для параллельного запуска выберите другую пару свободных портов.
+Базы и загрузки лежат в `today-crm-e2e-<порт>` внутри временной папки системы или указанной в `E2E_DIR`.
+При следующем запуске на том же порту скрипт пересоздаёт эту папку.
+У `e2e/migration.spec.js` отдельный демосервер на фиксированных портах 5290 и 5291. Два полных прогона
+одного браузера запускайте по очереди, даже если у них разные `E2E_PORT_BASE`.
+
+### Сборка программы и запуск
+
+После `npm ci` и `npm run build` выполните из корня проекта
+
+```sh
+export PATH="$HOME/.cargo/bin:$PATH"
+(cd rust && cargo build --release -p crm-server)
+E2E_BROWSER=chromium E2E_PORT_BASE=42760 npm run test:e2e
+```
+
+Другую программу CRM задаёт `TODAY_CRM_SERVER` — путь к исполняемому файлу без аргументов.
+Для WebKit замените `chromium` на `webkit`, для обоих браузеров уберите `E2E_BROWSER=chromium`.
+Playwright ждёт ответа на `GET /`. Скрипт сначала добавляет администраторов в демо-базу и закрывает её,
+затем запускает CRM на том же порту. `TRUST_PROXY` для локального
+запуска оставьте незаданным. [Как запускается сервер](rust-port.md#запуск-через-rust).
+
+### Фикстуры
 
 Фикстуры — `e2e/fixtures.js`: `page` уже вошёл, `api` создаёт данные (`api.createDeal`, `api.post`, `api.deal`),
 `uniqueName()` даёт уникальное имя. Элементы ищите по роли и подписи (`getByRole('button', { name: … })`): так тест
@@ -77,14 +150,16 @@ npx playwright test e2e/contact-phones.spec.js  # один файл
 
 ## CI
 
-`.github/workflows/ci.yml` на каждый push в `main` и pull request:
+`.github/workflows/ci.yml` запускается только вручную: минуты GitHub в закрытом репозитории платные. Коммиты и pull request
+проверяйте на своей машине. Кнопка Run workflow на вкладке Actions или команда:
 
-1. `npm ci`, `npm run format:check`, `npm run lint`, `npm test`, `npm run build` и образ;
-2. каждый десятый прогон (номер прогона делится на 10) и ручной запуск (workflow_dispatch): ещё `npm run test:speed` и e2e в Chromium и WebKit; при падении — отчёт Playwright и снимки в артефактах на 7 дней;
-3. коммит, где с последнего зелёного прогона менялись только `docs/` и `*.md`, проходит без тестов и образа (прогон есть и зелёный, сторож выкладки его видит).
+```bash
+gh workflow run ci.yml --ref <ветка>                 # обычный прогон
+gh workflow run ci.yml --ref <ветка> -f full=true    # ещё тесты скорости и браузеры
+```
 
-Перед выпуском прогоните `npm run test:speed` и e2e в обоих браузерах: CI запускает их только в каждом десятом прогоне
-и по кнопке.
+1. `npm ci`, `npm ci --prefix connectors/telegram --ignore-scripts`, `npm run format:check`, `npm run lint`, `npm run typecheck`, `npm test`, `npm run build` и образ;
+2. с `full=true` ещё `npm run test:speed` и e2e в Chromium и WebKit; при падении — отчёт Playwright и снимки в артефактах на 7 дней.
 
 Тесты скорости (`*.speed.js`) проверяют время ответов и очереди тяжёлых запросов и падают от нагрузки на машину, поэтому они отдельно. Новый тест, который сравнивает время или гоняет большую базу, называйте `<имя>.speed.js`.
 

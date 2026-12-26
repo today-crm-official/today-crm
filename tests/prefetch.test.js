@@ -2,7 +2,7 @@
 // сразу; запас свежий не дольше PREFETCH_MS, любая запись сбрасывает всё — после своей правки только новые данные.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { PREFETCH_MS, prefetch, takePrefetched, forgetPrefetched } from '../src/prefetch.js';
+import { PREFETCH_MS, prefetch, takePrefetched, forgetPrefetched } from '../src/prefetch.ts';
 
 test('запас карточек: один запрос, свежесть, сброс записью', async () => {
   let calls = 0,

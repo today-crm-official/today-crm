@@ -3,7 +3,7 @@
 // (167 КБ сжатых). Тест собирает приложение во временную папку и проверяет: JS, нужный до первого кадра (стартовый
 // файл и всё, что он грузит сразу), не больше бюджета; словари — отдельными файлами; главный файл и его стили
 // предзагружаются из index.html (vite.config.js, preloadMain). Бюджет вырос — вынесите редкое в отдельный файл
-// экрана (src/screens.jsx) или в import() по требованию; поднимать бюджет — только с замером. docs/dev/performance.md.
+// экрана (src/screens.tsx) или в import() по требованию; поднимать бюджет — только с замером. docs/dev/performance.md.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -19,12 +19,12 @@ export const STARTUP_GZIP_KB = 185;
 const SHARED_CSS_OK = new Map([
   ['deal-tags', 'путь API /deal-tags в настройке тегов'],
   ['attachments', 'путь API /attachments'],
-  ['reports', 'имя раздела; .reports рисует только Reports.jsx'],
+  ['reports', 'имя раздела; .reports рисует только Reports.tsx'],
   ['deal-field-order', 'путь API /deal-field-order'],
-  ['deal-detail', 'querySelector в UndoToast.jsx'],
-  ['qt', 'быстрые задачи рисует только TaskQuickActions.jsx'],
-  ['qt-pop', 'имя в списке всплывающих (popup-behavior.js)'],
-  // «Поддержать» (Donate.jsx), напоминания и окно сотрудника (Modal.jsx) с этими классами открываются только из настроек
+  ['deal-detail', 'querySelector в UndoToast.tsx'],
+  ['qt', 'быстрые задачи рисует только TaskQuickActions.tsx'],
+  ['qt-pop', 'имя в списке всплывающих (popup-behavior.ts)'],
+  // «Поддержать» (Donate.tsx), напоминания и окно сотрудника (Modal.tsx) с этими классами открываются только из настроек
   ['settings-body', 'настройки'],
   ['settings-card', 'настройки'],
   ['settings-card-title', 'настройки'],
@@ -64,12 +64,13 @@ test('главный файл браузера: бюджет, словари о�
     };
     [entry, ...preloaded].forEach(visit);
     const gzipKb = [...startup].reduce((n, f) => n + gzipSync(readFileSync(join(out, 'assets', f))).length, 0) / 1024;
+    console.log(`JS до первого кадра ${gzipKb.toFixed(3)} КБ сжатых, бюджет ${STARTUP_GZIP_KB} КБ`);
     assert.ok(
       gzipKb <= STARTUP_GZIP_KB,
       `JS до первого кадра ${gzipKb.toFixed(0)} КБ сжатых, бюджет ${STARTUP_GZIP_KB}: ${[...startup].join(', ')}`,
     );
 
-    // общие стили — только в главном наборе. Стили экранов (src/screens.jsx) подключаются, когда экран
+    // общие стили — только в главном наборе. Стили экранов (src/screens.tsx) подключаются, когда экран
     // загружен: правило для того, что рисует главный файл (левая панель, доска, меню выбора, окно «Расскажите о нас»),
     // положенное туда, работает «через раз» — при перезагрузке значки разделов пару секунд были тёмными. Сторож: в
     // отдельно грузящихся стилях нет селектора, все классы которого встречаются в главном JS.
@@ -96,7 +97,7 @@ test('главный файл браузера: бюджет, словари о�
     assert.deepEqual(
       [...new Set(shared)],
       [],
-      'правила для главного набора в отдельно грузящихся стилях: перенесите в src/style.css или стиль компонента из main.jsx',
+      'правила для главного набора в отдельно грузящихся стилях: перенесите в src/style.css или стиль компонента из main.tsx',
     );
 
     // словари — свои файлы, и до первого кадра их нет: русскому интерфейсу они не нужны

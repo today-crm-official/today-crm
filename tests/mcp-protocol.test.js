@@ -1,26 +1,23 @@
 // Протокол MCP: JSON-RPC 2.0 без пакетов, ревизия 2026-07-28 (без рукопожатия,
-// server/discover, заголовки сверяются с телом) и прежние ревизии через initialize. Модуль чистый: без базы и HTTP.
+// server/discover, заголовки сверяются с телом) и прежние ревизии через initialize. Список и вызов инструментов — настоящие, как их
+// видит агент владельца CRM.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { LEGACY, MODERN, RpcError, decodeHeaderValue, handleMessage } from '../server/mcp/protocol.js';
+import { readFileSync } from 'node:fs';
+import { startServer } from './access-helpers.mjs';
+import { mcpCatalog, personalKey } from './crm-kit.mjs';
 
-const SERVER_INFO = { name: 'today-crm', version: '9.9.9' };
-const TOOLS = [
-  { name: 'list_leads', description: 'Сделки', inputSchema: { type: 'object', properties: {} } },
-  { name: 'сводка', description: 'Имя кириллицей', inputSchema: { type: 'object', properties: {} } },
-];
-const calls = [];
-const ctx = {
-  serverInfo: SERVER_INFO,
-  instructions: () => 'Инструкция агенту',
-  tools: () => TOOLS,
-  async callTool(name, args) {
-    calls.push([name, args]);
-    if (name === 'сводка') return { content: [{ type: 'text', text: 'Ошибка: сломалось' }], isError: true };
-    if (name === 'list_leads') return { content: [{ type: 'text', text: JSON.stringify(args) }], isError: false };
-    throw new RpcError(-32602, `Нет инструмента ${name}`);
-  },
-};
+const LEGACY = ['2025-11-25', '2025-06-18', '2025-03-26'];
+const MODERN = ['2026-07-28'];
+const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+const SERVER_INFO = { name: 'today-crm', version };
+const TOOLS = mcpCatalog().map(tool => tool.schema);
+
+const { db, base, newPipeline, newDeal } = await startServer('mcp-protocol');
+const owner = db.prepare("SELECT id FROM users WHERE email='admin@example.test'").pluck().get();
+const key = personalKey(db, owner, 'mcp');
+const lead = newDeal('Сделка агента', (await newPipeline('Протокол')).active, owner);
+const notes = () => db.prepare('SELECT count(*) FROM notes').pluck().get();
 
 const V = MODERN[0];
 const META = {
@@ -36,11 +33,22 @@ const modern = (method, params = {}, extraHeaders = {}) => {
   for (const [k, v] of Object.entries(headers)) if (v === undefined) delete headers[k];
   return [body, headers];
 };
-const send = (body, headers = {}) => handleMessage(body, headers, ctx);
+// ответ сервера: { status, json }; тело undefined — не JSON
+const send = async (body, headers = {}) => {
+  const reply = await fetch(base + '/mcp', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...key, ...headers },
+    body: body === undefined ? '{"jsonrpc":' : JSON.stringify(body),
+  });
+  const text = await reply.text();
+  return { status: reply.status, json: text ? JSON.parse(text) : undefined };
+};
 const legacy = (method, params, id = 7) => send({ jsonrpc: '2.0', id, method, ...(params ? { params } : {}) });
 
 test('initialize прежней ревизии: версия клиента, serverInfo, instructions; неизвестная версия — 2025-11-25', async () => {
   const r = await legacy('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: {} });
+  const { instructions } = r.json.result;
+  assert.match(instructions, /^today CRM/);
   assert.equal(r.status, 200);
   assert.deepEqual(r.json, {
     jsonrpc: '2.0',
@@ -49,12 +57,11 @@ test('initialize прежней ревизии: версия клиента, ser
       protocolVersion: '2025-06-18',
       capabilities: { tools: { listChanged: false } },
       serverInfo: SERVER_INFO,
-      instructions: 'Инструкция агенту',
+      instructions,
     },
   });
   const other = await legacy('initialize', { protocolVersion: '2099-01-01' });
   assert.equal(other.json.result.protocolVersion, '2025-11-25');
-  assert.equal(LEGACY[0], '2025-11-25');
   const none = await legacy('initialize');
   assert.equal(none.json.result.protocolVersion, '2025-11-25');
   // прежняя ревизия: ping — пустой результат, tools/list — список как есть
@@ -77,6 +84,8 @@ test('уведомление и ответ клиента — 202 без тел�
 
 test('новая ревизия: server/discover — supportedVersions, capabilities.tools, instructions, resultType', async () => {
   const r = await send(...modern('server/discover'));
+  const { instructions } = r.json.result;
+  assert.match(instructions, /^today CRM/);
   assert.equal(r.status, 200);
   assert.deepEqual(r.json, {
     jsonrpc: '2.0',
@@ -85,7 +94,7 @@ test('новая ревизия: server/discover — supportedVersions, capabili
       resultType: 'complete',
       supportedVersions: ['2026-07-28', '2025-11-25', '2025-06-18', '2025-03-26'],
       capabilities: { tools: {} },
-      instructions: 'Инструкция агенту',
+      instructions,
       _meta: { 'io.modelcontextprotocol/serverInfo': SERVER_INFO },
     },
   });
@@ -93,7 +102,7 @@ test('новая ревизия: server/discover — supportedVersions, capabili
   for (const [method, params] of [
     ['ping', {}],
     ['tools/list', {}],
-    ['tools/call', { name: 'list_leads', arguments: { query: 'а' } }],
+    ['tools/call', { name: 'get_lead', arguments: { lead_id: lead } }],
   ]) {
     const res = await send(...modern(method, params));
     assert.equal(res.status, 200, method);
@@ -102,8 +111,11 @@ test('новая ревизия: server/discover — supportedVersions, capabili
   }
   const list = await send(...modern('tools/list'));
   assert.deepEqual(list.json.result.tools, TOOLS);
-  const call = await send(...modern('tools/call', { name: 'list_leads', arguments: { query: 'а' } }));
-  assert.deepEqual(call.json.result.content, [{ type: 'text', text: '{"query":"а"}' }]);
+  const call = await send(...modern('tools/call', { name: 'get_lead', arguments: { lead_id: lead } }));
+  const [content, ...more] = call.json.result.content;
+  assert.deepEqual(more, []);
+  assert.equal(content.type, 'text');
+  assert.equal(JSON.parse(content.text).id, lead);
   assert.equal(call.json.result.isError, false);
 });
 
@@ -128,23 +140,29 @@ test('заголовки: нет MCP-Protocol-Version, Mcp-Method или Mcp-Nam
     modern('tools/call', { name: 'list_leads' }, { 'mcp-name': 'list_tasks' }),
     modern('tools/call', { name: 'list_leads' }, { 'mcp-name': '=?base64?bGlzdF90YXNrcw==?=' }),
   ];
+  // запись с чужим именем в заголовке не выполняется
+  const [note, headers] = modern('tools/call', { name: 'add_note', arguments: { lead_id: lead, text: 'Нет' } });
+  cases.push([note, { ...headers, 'mcp-name': 'list_leads' }]);
+  const before = notes();
   for (const [body, headers] of cases) {
     const r = await send(body, headers);
     assert.equal(r.status, 400, JSON.stringify(headers));
     assert.equal(r.json.error.code, -32020, JSON.stringify(headers));
     assert.equal(r.json.id, 1);
   }
-  assert.equal(calls.filter(([name]) => name === 'list_tasks').length, 0, 'инструмент не вызывался');
+  assert.equal(notes(), before, 'инструмент не вызывался');
 });
 
-test('Mcp-Name кириллицей в =?base64?…?= совпадает с телом — 200', async () => {
+test('Mcp-Name в =?base64?…?= (так шлют кириллицу) сверяется с телом после расшифровки', async () => {
   const encoded = `=?base64?${Buffer.from('сводка', 'utf8').toString('base64')}?=`;
-  assert.equal(decodeHeaderValue(encoded), 'сводка');
-  assert.equal(decodeHeaderValue('list_leads'), 'list_leads');
-  assert.equal(decodeHeaderValue('=?base64?SGVsbG8sIOS4lueVjA==?='), 'Hello, 世界');
+  // такого инструмента в CRM нет, но отказ уже про имя, а не про несовпадение заголовка с телом. Прочие написания
+  // заголовка — encoded_name_and_duplicate_headers и headers_like_node в rust/crates/crm-server/src/mcp/protocol.rs
   const r = await send(...modern('tools/call', { name: 'сводка', arguments: {} }, { 'mcp-name': encoded }));
   assert.equal(r.status, 200);
-  assert.equal(r.json.result.isError, true);
+  assert.deepEqual([r.json.error.code, r.json.error.message], [-32602, 'Нет инструмента сводка']);
+  const base64 = `=?base64?${Buffer.from('get_lead').toString('base64')}?=`;
+  const known = modern('tools/call', { name: 'get_lead', arguments: { lead_id: lead } }, { 'mcp-name': base64 });
+  assert.equal((await send(...known)).json.result.isError, false);
 });
 
 test('нет clientCapabilities — 400 −32602', async () => {
@@ -177,14 +195,14 @@ test('пакет — 400 −32600; не JSON — 400 −32700', async () => {
   assert.equal(batch.json.error.code, -32600);
   assert.equal(batch.json.error.message, 'Пакеты не поддерживаются');
   assert.equal(batch.json.id, null);
-  const broken = await send(undefined);
-  assert.equal(broken.status, 400);
-  assert.equal(broken.json.error.code, -32700);
-  assert.equal(broken.json.id, null);
+  // тело — только объект или массив: число и строка сами по себе до протокола не доходят
+  for (const body of [undefined, 'ping', null, 42]) {
+    const r = await send(body);
+    assert.equal(r.status, 400, JSON.stringify(body));
+    assert.equal(r.json.error.code, -32700, JSON.stringify(body));
+    assert.equal(r.json.id, null);
+  }
   for (const body of [
-    'ping',
-    null,
-    42,
     { jsonrpc: '1.0', id: 1, method: 'ping' },
     { id: 1, method: 'ping' },
     { jsonrpc: '2.0', id: 1, method: 5 },
@@ -206,15 +224,16 @@ test('tools/call неизвестного инструмента — −32602', 
   assert.equal(m.status, 200);
   assert.equal(m.json.error.code, -32602);
   // имя не строка и аргументы не объект — тоже −32602, без вызова инструмента
-  const before = calls.length;
-  for (const params of [{ name: 5 }, { name: 'list_leads', arguments: [1] }, { name: 'list_leads', arguments: 'x' }]) {
+  const before = notes();
+  for (const params of [{ name: 5 }, { name: 'add_note', arguments: [1] }, { name: 'add_note', arguments: 'x' }]) {
     const r = await legacy('tools/call', params);
     assert.equal(r.json.error.code, -32602, JSON.stringify(params));
   }
-  assert.equal(calls.length, before);
+  assert.equal(notes(), before);
   // аргументов нет — пустой объект
-  const empty = await legacy('tools/call', { name: 'list_leads' });
-  assert.deepEqual(empty.json.result, { content: [{ type: 'text', text: '{}' }], isError: false });
+  const empty = await legacy('tools/call', { name: 'list_pipelines' });
+  assert.equal(empty.json.result.isError, false);
+  assert.ok(JSON.parse(empty.json.result.content[0].text)._embedded.pipelines.length);
 });
 
 test('прежняя ревизия: заголовок MCP-Protocol-Version 2024-01-01 — 400; без заголовка — работает', async () => {
@@ -232,15 +251,18 @@ test('прежняя ревизия: заголовок MCP-Protocol-Version 202
 });
 
 test('ошибка инструмента — result.isError, не ошибка JSON-RPC', async () => {
-  const r = await legacy('tools/call', { name: 'сводка', arguments: {} });
-  assert.equal(r.status, 200);
-  assert.equal(r.json.error, undefined);
-  assert.deepEqual(r.json.result, { content: [{ type: 'text', text: 'Ошибка: сломалось' }], isError: true });
-  // инструмент бросил обычную ошибку — тоже isError с текстом, сервер отвечает
-  const throwing = { ...ctx, callTool: async () => Promise.reject(new Error('не понял дату: вчера')) };
-  const t = await handleMessage({ jsonrpc: '2.0', id: 9, method: 'tools/call', params: { name: 'x' } }, {}, throwing);
-  assert.equal(t.status, 200);
-  assert.deepEqual(t.json.result, { content: [{ type: 'text', text: 'Ошибка: не понял дату: вчера' }], isError: true });
+  // отказ маршрута и ошибка в аргументах
+  for (const [args, text] of [
+    [{ lead_id: 999999 }, /^Ошибка: today CRM ответила 404: /],
+    [{ lead_id: 'вчера' }, /^Ошибка: lead_id: нужно целое число$/],
+  ]) {
+    const r = await legacy('tools/call', { name: 'get_lead', arguments: args });
+    assert.equal(r.status, 200);
+    assert.equal(r.json.error, undefined);
+    assert.equal(r.json.result.isError, true);
+    assert.equal(r.json.result.content.length, 1);
+    assert.match(r.json.result.content[0].text, text);
+  }
 });
 
 // финальная проверка: клиент 2025 шлёт MCP-Protocol-Version только после рукопожатия, но некоторые ставят его и на

@@ -22,7 +22,7 @@ test('свой язык: English и Srpski, тип задачи в базе по
   const deal = await api.createDeal(uniqueName('Lang'), stage.id);
   await page.goto(`/deals/${deal.id}`);
   await page.getByRole('button', { name: 'Add task' }).first().click();
-  // вкладки записи переводятся при загрузке модуля (DealComposer.jsx): словарь пришёл раньше (src/boot.js)
+  // вкладки записи переводятся при загрузке модуля (DealComposer.tsx): словарь пришёл раньше (src/boot.ts)
   await expect(page.getByRole('tab', { name: 'Note', exact: true })).toBeVisible();
   await page.locator('[contenteditable="true"]').last().click();
   await page.keyboard.type('Call back');

@@ -5,8 +5,7 @@
 // public-demo.mjs функцией favoriteDemo (гость появляется позже). Только вымышленные данные.
 //   node scripts/demo-groups.mjs <путь к базе>
 import { pathToFileURL } from 'node:url';
-import { createDb } from '../server/db.js';
-import { renumber } from '../server/pipeline-order.js';
+import { openCrm } from './lib/crm.mjs';
 
 const GROUP = 'НАПРАВЛЕНИЯ';
 const PIPELINES = ['РЕСТОРАНЫ', 'ДЕВЕЛОПЕРЫ', 'ВЫСТАВКИ'];
@@ -34,7 +33,6 @@ export function seedDemoGroups(db) {
       STAGES.forEach(([title, color, kind], at) => stage.run({ pipeline: id, at, title, kind, color }));
     });
   })();
-  renumber(db);
 }
 
 // избранное гостя демо: первая демо-воронка и воронка из группы — видно и раздел, и флажок в колонке группы
@@ -52,7 +50,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
     console.error('Укажите путь к демо-базе');
     process.exit(1);
   }
-  const db = createDb(dbPath);
+  const db = openCrm(dbPath);
   seedDemoGroups(db);
   db.close();
 }

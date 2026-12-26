@@ -176,7 +176,7 @@
   }
 }
 
-/* место в ленте, где кончаются загруженные изменения (ActivityMore.jsx) */
+/* место в ленте, где кончаются загруженные изменения (ActivityMore.tsx) */
 .activity-more {
   display: flex;
   flex-wrap: wrap;

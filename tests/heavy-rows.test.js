@@ -1,6 +1,6 @@
-// Лента истории и события v4 считаются в потоке отчётов (heavyRows). Ответ не
-// меняется: эталон — те же запросы в основном потоке (HEAVY_ROWS_INLINE=1, как считалось раньше); и невидимое остаётся
-// невидимым: сотрудник «только свои» не получает строк чужих сделок ни в ленте, ни в событиях.
+// Лента истории и события v4 читаются в отдельном процессе. Невидимое остаётся невидимым: сотрудник «только свои» не
+// получает строк чужих сделок ни в ленте, ни в событиях. Полнота ответа: страницы по порядку складываются в целый
+// список, у администратора — каждая строка базы.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { startServer } from './access-helpers.mjs';
@@ -33,44 +33,55 @@ for (const id of [...own, ...foreign]) {
 const contact = await call(owner, 'POST', '/contacts', { name: 'Контакт хвостов', email: 'tails@example.test' });
 await call(owner, 'PATCH', `/deals/${foreign[0]}`, { contact_id: contact.body.id });
 
-const URLS = [
-  '/v4/today/history?limit=250',
-  '/v4/today/history?limit=3&page=2',
-  `/v4/today/history?filter[entity_type]=leads&filter[entity_id][]=${own[0]}`,
-  `/v4/today/history?filter[entity_type]=leads&filter[entity_id][]=${foreign[0]}`,
-  '/v4/today/history?filter[entity_type]=contacts',
-  '/v4/today/history?query=Сделка',
-  '/v4/events?limit=250',
-  '/v4/events?limit=3&page=2&order[created_at]=asc',
-  `/v4/events?filter[entity_id][]=${foreign[0]}`,
-  '/v4/events?filter[type][]=lead_status_changed',
-  '/v4/events?filter[type][]=lead_added&filter[type][]=custom_field_value_changed',
-];
-
-async function both(key, url) {
-  delete process.env.HEAVY_ROWS_INLINE;
-  const fresh = await call('', 'GET', url, undefined, key);
-  process.env.HEAVY_ROWS_INLINE = '1';
-  const old = await call('', 'GET', url, undefined, key);
-  delete process.env.HEAVY_ROWS_INLINE;
-  return { fresh, old };
-}
-
+const items = body => Object.values(body._embedded ?? {})[0] ?? [];
+const get = async (key, url) => {
+  const { status, body } = await call('', 'GET', url, undefined, key);
+  assert.ok([200, 204].includes(status), `${url}: ${status}`);
+  return status === 204 ? [] : items(body);
+};
 for (const [who, key] of [
   ['администратор', ownerKey],
   ['только свои', mineKey],
 ]) {
-  test(`${who}: ответ из потока отчётов такой же, как из основного потока`, async () => {
-    let total = 0;
-    for (const url of URLS) {
-      const { fresh, old } = await both(key, url);
-      assert.equal(fresh.status, old.status, url);
-      assert.deepEqual(fresh.body, old.body, url);
-      total += JSON.stringify(fresh.body).length;
+  test(`${who}: отборы и страницы — части одного списка`, async () => {
+    for (const path of ['/v4/today/history', '/v4/events']) {
+      const all = await get(key, path + '?limit=250');
+      assert.ok(all.length >= 8, `${path}: ${all.length}`);
+      const paged = [];
+      for (let page = 1; paged.length < all.length; page++) {
+        const part = await get(key, `${path}?limit=3&page=${page}`);
+        assert.ok(part.length, `${path}: страница ${page} пуста`);
+        paged.push(...part);
+      }
+      assert.deepEqual(paged, all, path);
+      // отбор по записи — те же строки, что в целом списке
+      const one = await get(key, `${path}?limit=250&filter[entity_type]=leads&filter[entity_id][]=${own[0]}`);
+      assert.ok(one.length);
+      assert.deepEqual(
+        one,
+        all.filter(item => item.entity_id === own[0] && ['lead', 'leads'].includes(item.entity_type)),
+        path,
+      );
     }
-    assert.ok(total > 2000, 'эталон не пустой');
+    const events = await get(key, '/v4/events?limit=250');
+    for (const type of ['lead_status_changed', 'lead_added'])
+      assert.deepEqual(
+        await get(key, `/v4/events?limit=250&filter[type][]=${type}`),
+        events.filter(item => item.type === type),
+        type,
+      );
   });
 }
+
+test('администратор: в ленте — каждая строка истории базы', async () => {
+  const total = db
+    .prepare('SELECT (SELECT count(*) FROM activity)+(SELECT count(*) FROM entity_activity)')
+    .pluck()
+    .get();
+  assert.equal((await get(ownerKey, '/v4/today/history?limit=250')).length, total);
+  const contacts = await get(ownerKey, '/v4/today/history?limit=250&filter[entity_type]=contacts');
+  assert.ok(contacts.length && contacts.every(item => item.entity_type === 'contact'));
+});
 
 test('только свои: чужих сделок в ленте и событиях нет', async () => {
   for (const url of ['/v4/today/history?limit=250', '/v4/events?limit=250']) {
@@ -87,25 +98,4 @@ test('только свои: чужих сделок в ленте и событ
   const none = await call('', 'GET', '/v4/events?filter[entity_id][]=99999999', undefined, mineKey);
   assert.equal(hidden.status, none.status);
   assert.deepEqual(hidden.body, none.body);
-});
-
-test('слот отчётов занят: «только свои» отвечает сразу и тем же, администратор ждёт поток', async () => {
-  const { runHeavy } = await import('../server/heavy-pool.js');
-  const url = '/v4/events?limit=250';
-  const expected = (await call('', 'GET', url, undefined, mineKey)).body;
-  const adminExpected = (await call('', 'GET', url, undefined, ownerKey)).body;
-  const busy = runHeavy('sleep', { ms: 1200 });
-  await new Promise(resolve => setTimeout(resolve, 100)); // поток занял слот
-  try {
-    const started = Date.now();
-    const mineNow = await call('', 'GET', url, undefined, mineKey);
-    assert.ok(Date.now() - started < 700, `ответ «только свои» ждал слот: ${Date.now() - started} мс`);
-    assert.deepEqual(mineNow.body, expected);
-    const adminStarted = Date.now();
-    const adminNow = await call('', 'GET', url, undefined, ownerKey);
-    assert.ok(Date.now() - adminStarted > 500, 'администратор встал в очередь за отчётом');
-    assert.deepEqual(adminNow.body, adminExpected);
-  } finally {
-    await busy;
-  }
 });

@@ -9,7 +9,7 @@ services:
     environment:
       COOKIE_SECURE: ${COOKIE_SECURE:-0}
       TODAY_CRM_WEBHOOK_ALLOWED_HOSTS: ${TODAY_CRM_WEBHOOK_ALLOWED_HOSTS:-}
-      TODAY_CRM_UPDATE_FEED: ${TODAY_CRM_UPDATE_FEED:-}
+      TODAY_CRM_UPDATE_FEED: ${TODAY_CRM_UPDATE_FEED:-https://api.github.com/repos/today-crm-official/today-crm/releases/latest}
       TODAY_CRM_UPDATER_DIR: /app/updater
     volumes:
       - today-crm-data:/app/data

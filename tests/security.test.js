@@ -1,17 +1,7 @@
 // Защита на входе: формулы в выгрузке CSV гасятся, запись в /api только со своего сайта, подбор пароля тормозится.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { quoteCsvCell } from '../server/csv.js';
 import { ADMIN_LOGIN, startApi } from './api-harness.mjs';
-
-test('выгрузка в CSV обезвреживает формулы таблиц в пользовательских ячейках', () => {
-  const expected = new Map([
-    ['=HYPERLINK("https://example.test")', `"'=HYPERLINK(""https://example.test"")"`],
-    ['  +SUM(1,2)', `"'+SUM(1,2)"`],
-    ['Regular "client"', '"Regular ""client"""'],
-  ]);
-  for (const [cell, quoted] of expected) assert.equal(quoteCsvCell(cell), quoted, cell);
-});
 
 test('запись с чужого источника отклоняется, повторные неудачные входы тормозятся', async () => {
   const { base } = await startApi('security');

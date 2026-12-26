@@ -2,6 +2,7 @@
 // начертания, скругления, отступы и межстрочный интервал в стилях берутся только из src/tokens.css через var(--…).
 // Нужно новое значение — сначала токен в tokens.css (с согласия владельца), потом ссылка на него.
 // Вне сторожа: ширины и высоты блоков, толщина рамок и обводок, длительности анимаций — у них токенов нет.
+import { browserFiles, browserSource } from './browser-source.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
@@ -68,22 +69,15 @@ test('стили берут цвета, шрифты, скругления и о
 });
 
 const COLOR_DATA = [
-  ['src/PipelineDesigner.jsx', 'палитра для новых этапов: цвет этапа хранится в базе'],
-  ['src/Modal.jsx', 'цвет нового этапа по умолчанию: уходит в базу'],
-  ['src/color-palette.js', 'палитра цветов этапов и тегов: цвет хранится в базе у этапа и тега'],
+  [browserSource('PipelineDesigner'), 'палитра для новых этапов: цвет этапа хранится в базе'],
+  [browserSource('Modal'), 'цвет нового этапа по умолчанию: уходит в базу'],
+  [browserSource('color-palette'), 'палитра цветов этапов и тегов: цвет хранится в базе у этапа и тега'],
 ];
-const walkCode = dir =>
-  readdirSync(dir).flatMap(name => {
-    const path = join(dir, name);
-    if (statSync(path).isDirectory()) return walkCode(path);
-    return /\.(js|jsx)$/.test(name) ? [path] : [];
-  });
-
 test('компоненты берут цвета только из токенов', () => {
   const bad = [];
-  for (const file of walkCode(join(root, 'src'))) {
+  for (const file of browserFiles) {
     const name = relative(root, file);
-    if (COLOR_DATA.some(([f]) => f === name)) continue;
+    if (COLOR_DATA.some(([f]) => f === file)) continue;
     // словари переводов — текст, «#ADD TAGS» не цвет
     if (name.startsWith('src/i18n/')) continue;
     readFileSync(file, 'utf8')

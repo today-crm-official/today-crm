@@ -9,7 +9,7 @@ import {
   groupConversations,
   lastTouch,
   tickOf,
-} from '../src/comms-view.js';
+} from '../src/comms-view.ts';
 
 const msg = (id, at, extra = {}) => ({
   id,
@@ -96,8 +96,8 @@ test('два скрытых собеседника подряд — два ок�
 });
 
 test('у каждого аккаунта мессенджера свой канал: значок — по мессенджеру, название — от подключения', async () => {
-  const { channelBrand, nameChannels } = await import('../src/channel-brand.js');
-  const { channelTitle } = await import('../src/comms-view.js');
+  const { channelBrand, nameChannels } = await import('../src/channel-brand.ts');
+  const { channelTitle } = await import('../src/comms-view.ts');
   for (const code of ['telegram', 'telegram_7654321', 'tg_personal', 'tg_personal_266640932'])
     assert.equal(channelBrand(code), 'telegram');
   assert.equal(channelBrand('whatsapp'), 'whatsapp');

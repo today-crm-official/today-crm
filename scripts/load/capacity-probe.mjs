@@ -68,14 +68,12 @@ const rnd = () => {
 await ACTIONS[0].run(u, rnd);
 if (!u.deals.length) throw Error('Нет вымышленных сделок');
 samples.length = 0;
-if (!(await post('/api/_load/reset', {}, cookie)).ok) throw Error('Нужен LOAD_METRICS');
 const start = performance.now();
 for (let i = 0; i < 180; i++) {
   await pickAction(rnd).run(u, rnd);
   await sleep(250);
 }
 const seconds = (performance.now() - start) / 1000;
-const server = await (await get('/api/_load/metrics')).json();
 const times = samples.filter(s => s.status < 400).map(s => s.ms);
 console.log(
   JSON.stringify({
@@ -84,6 +82,5 @@ console.log(
     ok: times.length,
     p95: percentile(times, 95),
     summary: summarize(samples),
-    server,
   }),
 );

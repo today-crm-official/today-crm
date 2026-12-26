@@ -2,13 +2,14 @@
 // today CRM: окно «Отчётов» для промо-сайта (/embed/reports). Отдельно
 // от демо: своя маленькая вымышленная команда (scripts/seed-reports-demo.mjs --coffee), только экран отчётов, только
 // чтение. При старте база создаётся заново во временной папке, перезапуск раз в сутки освежает даты.
-// Три языка (?lang=ru|en|sr): у каждого своя база и свой сервер в потоке (scripts/reports-window-worker.mjs).
+// Три языка (?lang=ru|en|sr): у каждого своя база и свой процесс CRM.
 // Прослойка отдаёт только страницу окна, её файлы и чтение отчётов; всё остальное — 404, запись — 405.
 import { spawnSync } from 'node:child_process';
+import { createHash, randomBytes } from 'node:crypto';
 import { mkdirSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
-import { Worker } from 'node:worker_threads';
+import { openCrm, startCrm } from './lib/crm.mjs';
 
 // вход без пароля допустим только в образе демо (VITE_PUBLIC_DEMO=1), как у scripts/public-demo.mjs
 if (process.env.VITE_PUBLIC_DEMO !== '1') {
@@ -20,19 +21,19 @@ const folder = join(process.env.DEMO_DIR || '/tmp', 'today-crm-reports-window');
 rmSync(folder, { recursive: true, force: true });
 mkdirSync(folder, { recursive: true });
 
-// окно на трёх языках (промо-сайт): у каждого языка своя вымышленная база и свой сервер CRM в отдельном
-// потоке одного процесса — потоки легче трёх процессов. Язык запроса — заголовок X-Lang, его шлёт src/api.js
+// окно на трёх языках (промо-сайт): у каждого языка своя вымышленная база и свой процесс CRM. Язык запроса — заголовок X-Lang, его шлёт src/api.ts
 const LANGS = ['ru', 'en', 'sr'];
 const innerPort = Number(process.env.DEMO_INNER_PORT) || 3111;
-// куда можно встроить окно — TODAY_CRM_EMBED_ANCESTORS, адреса сайтов через пробел (server/embed.js); без неё окно
+// куда можно встроить окно — TODAY_CRM_EMBED_ANCESTORS, адреса сайтов через пробел; без неё окно
 // никуда не встраивается. Адреса задаёт выкладка (deploy/compose.reports-window.yaml)
-// все посетители — один сотрудник: пределы «на человека» (server/rate-limit.js) шире, чтобы пятеро разом не получали
+// все посетители — один сотрудник: пределы «на человека» шире, чтобы пятеро разом не получали
 // 429; каждого посетителя по адресу и всё окно целиком держит прослойка ниже, общая очередь тяжёлых прежняя
 process.env.RATE_LIMIT_BURST ||= '300';
 process.env.RATE_LIMIT_RPS ||= '60';
 process.env.HEAVY_PER_CLIENT ||= '20';
 const inner = {};
-const workers = [];
+const servers = [];
+let stopping = false;
 for (const [i, lang] of LANGS.entries()) {
   const dbPath = join(folder, `window-${lang}.db`);
   const seeded = spawnSync(
@@ -45,23 +46,27 @@ for (const [i, lang] of LANGS.entries()) {
     process.exit(1);
   }
   const port = innerPort + i;
-  const worker = new Worker(new URL('./reports-window-worker.mjs', import.meta.url), {
-    env: {
-      ...process.env,
-      DATABASE_PATH: dbPath,
-      UPLOAD_DIR: join(folder, `uploads-${lang}`),
-      PORT: String(port),
-      HOST: '127.0.0.1',
-    },
-  });
-  // сервер языка упал — окно без него бесполезно: выходим, Docker поднимет контейнер заново
-  worker.on('error', error => {
-    console.error(`Сервер окна (${lang}) остановился:`, error?.message);
+  // роль владельца — чтобы видеть все вкладки и всю команду. Окно открывается «Моим днём» ровного менеджера.
+  // Изменить ничего нельзя: прослойка пропускает только чтение отчётов
+  const db = openCrm(dbPath);
+  const steady = db.prepare("SELECT id FROM users WHERE email='marina@coffee.example'").pluck().get();
+  db.prepare("UPDATE users SET role_id=(SELECT id FROM roles WHERE kind='owner') WHERE id=?").run(steady);
+  const token = randomBytes(32).toString('hex');
+  db.prepare('INSERT INTO sessions (token_hash,user_id,expires_at) VALUES (?,?,?)').run(
+    createHash('sha256').update(token).digest('hex'),
+    steady,
+    Date.now() + 400 * 86400000,
+  );
+  db.close();
+  const crm = await startCrm({ database: dbPath, uploads: join(folder, `uploads-${lang}`), port });
+  // сервер языка остановился — окно без него бесполезно: выходим, Docker поднимет контейнер заново
+  crm.exited.then(() => {
+    if (stopping) return;
+    console.error(`Сервер окна (${lang}) остановился`);
     process.exit(1);
   });
-  const { token } = await new Promise(resolve => worker.once('message', resolve));
-  inner[lang] = { base: `http://127.0.0.1:${port}`, cookie: `today_session=${token}` };
-  workers.push(worker);
+  inner[lang] = { base: crm.base, cookie: `today_session=${token}` };
+  servers.push(crm);
 }
 // язык только из известных: «__proto__» и прочее — русский (проверка безопасности)
 const target = req => (Object.hasOwn(inner, req.headers['x-lang']) ? inner[req.headers['x-lang']] : inner.ru);
@@ -142,9 +147,10 @@ proxy.listen(port, process.env.DEMO_HOST || '0.0.0.0', () =>
   console.log(`today CRM окно отчётов: порт ${port}, только чтение, вымышленные данные`),
 );
 for (const signal of ['SIGINT', 'SIGTERM'])
-  process.once(signal, () => {
+  process.once(signal, async () => {
+    stopping = true;
     proxy.close();
-    for (const worker of workers) worker.terminate();
+    await Promise.all(servers.map(server => server.stop()));
     rmSync(folder, { recursive: true, force: true });
     process.exit(0);
   });

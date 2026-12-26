@@ -1,28 +1,10 @@
 // «Где нашлось» и порядок выдачи поиска: совпавшие в названии контакты и компании идут первыми, под строкой
 // подсказки — поле и кусок текста, если совпало не название. Скрытое от роли поле «где нашлось» не показывает.
-import { test, before, after } from 'node:test';
+import { test, before } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { openSeeded } from './api-harness.mjs';
 
-const dir = mkdtempSync(join(tmpdir(), 'today-search-details-'));
-const path = join(dir, 'crm.db');
-execFileSync(
-  process.execPath,
-  ['scripts/seed-scale.mjs', path, '--deals', '300', '--pipelines', '3', '--users', '12'],
-  {
-    env: { ...process.env, NODE_ENV: 'test' },
-    stdio: 'pipe',
-  },
-);
-process.env.DATABASE_PATH = path;
-process.env.UPLOAD_DIR = join(dir, 'uploads');
-process.env.NODE_ENV = 'test';
-const { app } = await import('../server/index.js');
-const core = await import('../server/core.js');
-const { db } = core;
+const { db, base } = await openSeeded('search-where', { deals: 300, pipelines: 3, users: 12 });
 
 const RIGHTS = [
   'deals.create',
@@ -36,7 +18,7 @@ const RIGHTS = [
   'see.notes',
   'section.base',
 ];
-let server, base, admin, noDetails, F;
+let admin, noDetails, F;
 const call = async (cookie, method, url, body) => {
   const response = await fetch(base + url, {
     method,
@@ -58,9 +40,6 @@ const login = async email => {
 };
 
 before(async () => {
-  server = app.listen(0, '127.0.0.1');
-  await new Promise(resolve => server.once('listening', resolve));
-  base = `http://127.0.0.1:${server.address().port}/api`;
   admin = await login('load01@load.test');
   const tg = await call(admin, 'POST', '/custom-fields', {
     entity_type: 'contact',
@@ -117,10 +96,6 @@ before(async () => {
     role_id: role.id,
   });
   noDetails = await login('nodet@example.test');
-});
-after(() => {
-  server?.close();
-  rmSync(dir, { recursive: true, force: true });
 });
 const search = (cookie, q, extra = '') => call(cookie, 'GET', `/search?q=${encodeURIComponent(q)}&limit=50${extra}`);
 const startsTest = name => /(^|\s)тест/i.test(name);

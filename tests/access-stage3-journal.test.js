@@ -4,6 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { startServer } from './access-helpers.mjs';
+import { roleForRights } from './crm-kit.mjs';
 
 const { db, call, login, owner, newRole, newUser, newGroup, setGroup, newPipeline, setPipelines } =
   await startServer('access-stage3-journal');
@@ -153,7 +154,6 @@ test('номер удалённой роли не переходит к ново
   assert.equal((await history(owner, 'role', copy.body.id)).length, 1);
   // перенос при запуске (roleForRights) тоже не берёт номер удалённой роли
   assert.equal((await call(owner, 'DELETE', `/roles/${copy.body.id}`)).status, 200);
-  const { roleForRights } = await import('../server/access/migrate.js');
   const migrated = roleForRights(db, ['deals.create', 'deals.edit', 'deals.export', 'notes.create'], 'own');
   assert.ok(migrated > copy.body.id, `${migrated} > ${copy.body.id}`);
 });

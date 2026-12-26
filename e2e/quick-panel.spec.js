@@ -413,7 +413,8 @@ test('быстрое окно: постановка раскрывается, с
   await expect(due).toContainText('15');
   await due.click();
   await menu.getByRole('menuitemradio', { name: 'Через неделю' }).click();
-  await expect(due).toContainText(/\d+ [а-я]+, весь день/);
+  // с 25 декабря «через неделю» уже в следующем году, и к дате добавляется год
+  await expect(due).toContainText(/\d+ [а-я]+( \d{4} г\.)?, весь день/);
 
   // Enter ставит; окно само переходит на «Предстоящие», задача подсвечена, постановка свёрнута
   await text.fill('Отправить договор на подпись');

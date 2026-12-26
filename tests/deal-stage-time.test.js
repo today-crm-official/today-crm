@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { stageDuration } from '../src/deal-stage-time.js';
+import { stageDuration } from '../src/deal-stage-time.ts';
 
 test('возраст этапа считается от последнего перехода, дни склоняются по-русски', () => {
   const reference = new Date(Date.UTC(2026, 9, 13, 12));

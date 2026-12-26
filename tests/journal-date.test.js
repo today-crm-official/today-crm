@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { journalDay, journalTime } from '../src/journal-date.js';
+import { journalDay, journalTime } from '../src/journal-date.ts';
 
 test('день журнала: сегодня, вчера, завтра и дата числами', () => {
   const now = new Date(2026, 10, 22, 12, 0);

@@ -1,7 +1,7 @@
 // Группы воронок. Тесты двигают только свои воронки в конце списка:
 // первая воронка остаётся первой, на неё опираются соседние тесты (api.stages(0) в fixtures.js).
 import { exclusiveOrderTest as test, expect, uniqueName, drag } from './fixtures.js';
-import { buildMenu, toOrderItems } from '../src/pipeline-tree.js';
+import { buildMenu, toOrderItems } from '../src/pipeline-tree.ts';
 
 // свои воронки — в свою группу, остальной порядок как есть; соседние тесты могут создать воронку между чтением
 // и записью, тогда сервер отвечает 400 — читаем заново

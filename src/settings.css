@@ -642,7 +642,7 @@
 .password-card .password-form {
   padding: var(--space-20) var(--space-24);
 }
-/* «Обновления» (src/UpdatesSettings.jsx) */
+/* «Обновления» (src/UpdatesSettings.tsx) */
 .updates-commit,
 .updates-checked {
   color: var(--muted);

@@ -6,7 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import Database from 'better-sqlite3';
+import Database from '../scripts/lib/sqlite.mjs';
 
 test(
   'публичное демо: минимум три открытые задачи с пунктами, часть отмечена с именем и датой',

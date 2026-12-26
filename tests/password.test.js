@@ -2,10 +2,10 @@
 // пароль сотруднику — все входы сотрудника завершаются. Сотрудник чужой пароль сменить не может.
 import { test } from 'node:test';
 import { cookieClient, openServer } from './api-harness.mjs';
+import { roleForOld } from './crm-kit.mjs';
 
 test('смена пароля: своя и администратором', async () => {
   const { db, base, close } = await openServer('password');
-  const { roleForOld } = await import('../server/access/migrate.js');
   // у каждого «браузера» своя кука
   const browser = () => cookieClient(base);
   try {

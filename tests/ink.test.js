@@ -1,7 +1,7 @@
 // Текст на цвете этапа или тега: выбирается по самому фону, в обеих темах читается.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ALL_COLORS, inkOn, luminance } from '../src/color-palette.js';
+import { ALL_COLORS, inkOn, luminance } from '../src/color-palette.ts';
 
 const contrast = (a, b) => (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
 

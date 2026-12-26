@@ -8,10 +8,10 @@ import { createServer, request as httpRequest } from 'node:http';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import Database from 'better-sqlite3';
+import Database from '../scripts/lib/sqlite.mjs';
 import { createRequire } from 'node:module';
 import { startApi, uniq } from './api-harness.mjs';
-import { keyPrefix, newKeyToken, sha256 } from '../server/integrations/api-keys.js';
+import { oldToRights, roleForRights, createDb, keyPrefix, newKeyToken, sha256 } from './crm-kit.mjs';
 
 const { PNG } = createRequire(import.meta.url)('../vendor/pngjs-7.0.0/lib/png.js');
 
@@ -22,7 +22,6 @@ process.env.TODAY_CRM_WEBHOOK_TICK = '0';
 const api = await startApi('comms-mail');
 const { db, admin, owner, stages } = api;
 const activeStage = stages.find(stage => stage.kind === 'active');
-const { oldToRights, roleForRights } = await import('../server/access/migrate.js');
 
 // --- приёмник вебхуков мостика ---
 const received = [];
@@ -370,7 +369,7 @@ test('вложения письма: файл сделки, имя без пут
 });
 
 test('вложения письма: повтор той же картинки после пересохранения — тот же файл, без второй копии', async () => {
-  // PNG и JPEG пересохраняются (server/upload-store.js), размер хранимого файла другой — повтор мостика узнаётся
+  // PNG и JPEG пересохраняются (crm-server/src/picture.rs), размер хранимого файла другой — повтор мостика узнаётся
   // по сырому файлу
   const { email } = contactWithDeal();
   const { id } = await mail(shared, { from: email });
@@ -456,7 +455,8 @@ test('вложения письма: сделка в корзине — 404, ф�
 // файлов больше 1 МБ в памяти одновременно — не больше трёх на маршрут, четвёртый — 429
 // с Retry-After до чтения тела; маленькие идут; место освобождается с ответом
 test('вложения письма: не больше трёх больших тел сразу, лишнему — 429 с Retry-After', async () => {
-  const { BIG_BODIES_MAX, BIG_BODY_BYTES, BIG_BODY_RETRY_SEC } = await import('../server/comms/mail-files.js');
+  // rust/crates/crm-server/src/native/upload.rs
+  const [BIG_BODIES_MAX, BIG_BODY_BYTES, BIG_BODY_RETRY_SEC] = [3, 1024 * 1024, 2];
   const { email } = contactWithDeal();
   const { id } = await mail(shared, { from: email });
   const size = BIG_BODY_BYTES * 2;
@@ -634,7 +634,7 @@ test('«Ответить» и «Ответить всем»: получател�
   assert.equal(entry.mail.from.address, 'sales@firma.test');
   assert.ok(!('meta_json' in entry) && !('thread_key' in entry));
   assert.ok(entry.thread, 'ключ вкладки «Почта»');
-  // правило темы — общее с браузером (src/mail-subject.js): на пересланное отвечают «Re: Fwd: …»
+  // правило темы — общее с браузером (src/mail-subject.ts): на пересланное отвечают «Re: Fwd: …»
   const fwd = await mail(shared, { from: email, subject: 'Fwd: Акт' });
   const fourth = await post(admin, `/deals/${dealId}/messages`, { channel: 'email', reply_to_id: fwd.id, text: 'Ок' });
   assert.equal((await delivered(shared.path, fourth.data.id)).subject, 'Re: Fwd: Акт');
@@ -666,9 +666,8 @@ test('цепочка в двух сделках: размер и тема — п
   assert.equal(entry.thread_count, 1);
   assert.equal(entry.thread_first, true);
   assert.equal(entry.thread_subject, 'Re: Re: Старый договор, новый счёт');
-  const old = db.prepare('SELECT * FROM deal_communications WHERE deal_id=? ORDER BY id').all(oldDeal);
-  const { withMailThreads } = await import('../server/comms/mail.js');
-  const counted = withMailThreads(db, old);
+  db.prepare('UPDATE deals SET deleted_at=NULL WHERE id=?').run(oldDeal);
+  const counted = await admin.get(`/deals/${oldDeal}/communications`);
   assert.deepEqual(
     counted.map(item => [item.thread_count, item.thread_subject]),
     [
@@ -957,7 +956,6 @@ test('миграция: integration_links до почты пересобирае
   const dir = mkdtempSync(join(tmpdir(), 'today-crm-mail-migrate-'));
   try {
     const path = join(dir, 'old.db');
-    const { createDb } = await import('../server/db.js');
     const fresh = createDb(path);
     // контакт — через createDb: триггеры защиты от дублей зовут функции, которых у голого соединения нет
     fresh.prepare("INSERT INTO contacts (id,name) VALUES (5,'Олег')").run();

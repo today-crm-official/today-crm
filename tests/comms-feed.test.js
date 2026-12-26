@@ -3,7 +3,7 @@
 // самая старая запись карточки при этом не пропадает с экрана, если страница «раньше» уже загружена
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { commsOnScreen, commsWithPage } from '../src/comms-feed.js';
+import { commsOnScreen, commsWithPage } from '../src/comms-feed.ts';
 
 const rows = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => ({ id: to - i }));
 const ids = list => list.map(row => row.id);

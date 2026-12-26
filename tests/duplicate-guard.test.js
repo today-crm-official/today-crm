@@ -1,14 +1,12 @@
-// Защита от дублей на уровне базы (server/duplicate-guard.js): дубль контакта или компании
+// Защита от дублей на уровне базы (триггеры — rust/crates/crm-core/src/schema/duplicates.sql): дубль контакта или компании
 // не записать никаким путём — ни маршрутом, ни скриптом, ни загрузчиком. Здесь — само правило в базе.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { createDb } from '../server/db.js';
-import { allowingDuplicates, createDuplicateGuard, findDuplicate } from '../server/duplicate-guard.js';
+import { allowingDuplicates } from '../scripts/lib/duplicate-keys.mjs';
+import { startServer } from './access-helpers.mjs';
+import { createDb, upgradedCopy } from './crm-kit.mjs';
 
-const fresh = () => createDb(join(mkdtempSync(join(tmpdir(), 'today-crm-dup-guard-')), 'crm.db'));
+const fresh = () => createDb(':memory:');
 const DUP = /DUPLICATE (contact|company|inn)/;
 
 function helpers(db) {
@@ -84,7 +82,6 @@ test('правка: чужой телефон не сохраняется, св�
   assert.throws(() => db.prepare('UPDATE contacts SET phone=? WHERE id=?').run('8 999 111 22 33', b), DUP);
   db.prepare('UPDATE contacts SET name=?,phone=? WHERE id=?').run('Глеб Г', '+7 (999) 555-00-00', b);
   db.prepare('UPDATE contacts SET phone=? WHERE id=?').run('+7 (999) 111-22-33', a);
-  assert.equal(findDuplicate(db, 'contact', { phone: '89995550000' }).id, b);
 });
 
 test('корзина: ключи удалённой записи свободны; из корзины — та же проверка, что при создании', () => {
@@ -114,23 +111,45 @@ test('компания: ИНН, телефон, почта, сайт — дуб�
   const second = company('Ромашка');
   assert.throws(() => setValue(inn, second, '7707 083 893'), DUP);
   setValue(inn, second, '500100732259');
-  assert.deepEqual(findDuplicate(db, 'company', { inn: '500100732259' }), { id: second, by: 'inn' });
   // ИНН удалённой компании свободен
   db.prepare('UPDATE companies SET deleted_at=CURRENT_TIMESTAMP WHERE id=?').run(first);
   setValue(inn, second, '7707083893');
   assert.throws(() => db.prepare('UPDATE companies SET deleted_at=NULL WHERE id=?').run(first), DUP);
 });
 
-test('findDuplicate: что совпало, исключение «общий офис», правка самой записи', () => {
-  const db = fresh();
-  const { contact, company } = helpers(db);
-  const office = company('Офис');
-  const a = contact('Анна', '+74951112233', 'anna@x.ru', office);
-  assert.deepEqual(findDuplicate(db, 'contact', { phone: '8 495 111-22-33' }), { id: a, by: 'phone' });
-  assert.deepEqual(findDuplicate(db, 'contact', { email: 'ANNA@x.ru' }), { id: a, by: 'email' });
-  assert.equal(findDuplicate(db, 'contact', { name: 'Борис', phone: '84951112233', company_id: office }), null);
-  assert.equal(findDuplicate(db, 'contact', { phone: '84951112233' }, { exceptId: a }), null);
-  assert.equal(findDuplicate(db, 'contact', { phone: '' }), null);
+test('ответ сервера о дубле: что совпало, исключение «общий офис», правка самой записи', async () => {
+  const { owner, call } = await startServer('dup-guard');
+  const make = async (path, body) => {
+    const reply = await call(owner, 'POST', path, body);
+    assert.equal(reply.status, 201, JSON.stringify(reply.body));
+    return reply.body.id;
+  };
+  const taken = async (method, path, body) => {
+    const reply = await call(owner, method, path, body);
+    assert.equal(reply.status, 409, JSON.stringify(reply.body));
+    return { id: reply.body.duplicate.id, by: reply.body.duplicate.by };
+  };
+  const office = await make('/companies', { name: 'Офис' });
+  const a = await make('/contacts', { name: 'Анна', phone: '+74951112233', email: 'anna@x.ru', company_id: office });
+  assert.deepEqual(await taken('POST', '/contacts', { name: 'Ян', phone: '8 495 111-22-33' }), { id: a, by: 'phone' });
+  assert.deepEqual(await taken('POST', '/contacts', { name: 'Ян', email: 'ANNA@x.ru' }), { id: a, by: 'email' });
+  await make('/contacts', { name: 'Борис', phone: '84951112233', company_id: office });
+  assert.equal((await call(owner, 'PATCH', `/contacts/${a}`, { phone: '84951112233' })).status, 200);
+  await make('/contacts', { name: 'Без телефона', phone: '' });
+  await make('/contacts', { name: 'Тоже без телефона', phone: '' });
+  // ИНН удалённой компании свободен, совпадение с живой называет её
+  const inn = await make('/custom-fields', { entity_type: 'company', name: 'ИНН', field_type: 'text' });
+  const [first, second, third] = [
+    await make('/companies', { name: 'Первая' }),
+    await make('/companies', { name: 'Вторая' }),
+    await make('/companies', { name: 'Третья' }),
+  ];
+  const put = (id, value) => ['PUT', `/custom-fields/${inn}/values/${id}`, { value }];
+  assert.equal((await call(owner, ...put(first, '7707083893'))).status, 200);
+  assert.deepEqual(await taken(...put(second, '7707 083 893')), { id: first, by: 'inn' });
+  assert.equal((await call(owner, 'DELETE', `/companies/${first}`)).status, 200);
+  assert.equal((await call(owner, ...put(second, '7707083893'))).status, 200);
+  assert.deepEqual(await taken(...put(third, '7707083893')), { id: second, by: 'inn' });
 });
 
 test('поиск совпадения идёт по индексу ключей, без перебора', () => {
@@ -149,10 +168,11 @@ test('версия правил сменилась: триггеры и ключ
   const db = fresh();
   const { contact } = helpers(db);
   const a = contact('Версия', '+79995554433');
-  db.exec('DELETE FROM entity_keys; UPDATE dup_guard_version SET version=0; DROP TRIGGER dup_contacts_insert');
-  createDuplicateGuard(db);
-  assert.deepEqual(db.prepare("SELECT entity_id FROM entity_keys WHERE key='phone:79995554433'").pluck().all(), [a]);
-  assert.throws(() => contact('Второй', '89995554433'), DUP);
+  const next = upgradedCopy(db, old =>
+    old.exec('DELETE FROM entity_keys; UPDATE dup_guard_version SET version=0; DROP TRIGGER dup_contacts_insert'),
+  );
+  assert.deepEqual(next.prepare("SELECT entity_id FROM entity_keys WHERE key='phone:79995554433'").pluck().all(), [a]);
+  assert.throws(() => helpers(next).contact('Второй', '89995554433'), DUP);
 });
 
 test('флаг «разрешённый дубль» пускает прежние совпадения, новый чужой телефон и ИНН — нет', () => {
@@ -183,20 +203,21 @@ test('флаг «разрешённый дубль» пускает прежни
 });
 
 test('первый запуск с защитой: ключи всей базы заполняются, накопленные дубли остаются до склейки', () => {
-  const db = fresh();
-  const { contact, innField, setValue, company } = helpers(db);
-  // база «до защиты»: без триггеров и таблицы ключей
-  for (const { name } of db
-    .prepare("SELECT name FROM sqlite_master WHERE type='trigger' AND name LIKE 'dup\\_%' ESCAPE '\\'")
-    .all())
-    db.exec(`DROP TRIGGER ${name}`);
-  db.exec('DROP TABLE entity_keys; DROP TABLE dup_guard_version');
-  const a = contact('Иван', '+79991112233');
-  const b = contact('Иван П', '89991112233');
-  const inn = innField();
-  const c = company('Лютик');
-  setValue(inn, c, '7707083893');
-  createDuplicateGuard(db);
+  let b;
+  const db = upgradedCopy(fresh(), old => {
+    // база «до защиты»: без триггеров и таблицы ключей
+    for (const { name } of old
+      .prepare("SELECT name FROM sqlite_master WHERE type='trigger' AND name LIKE 'dup\\_%' ESCAPE '\\'")
+      .all())
+      old.exec(`DROP TRIGGER ${name}`);
+    old.exec('DROP TABLE entity_keys; DROP TABLE dup_guard_version');
+    const { contact, innField, setValue, company } = helpers(old);
+    contact('Иван', '+79991112233');
+    b = contact('Иван П', '89991112233');
+    setValue(innField(), company('Лютик'), '7707083893');
+  });
+  const { contact, setValue, company } = helpers(db);
+  const inn = db.prepare("SELECT id FROM custom_fields WHERE name='ИНН'").pluck().get();
   assert.equal(
     db.prepare("SELECT COUNT(*) n FROM entity_keys WHERE kind='contact' AND key='phone:79991112233'").get().n,
     2,
@@ -205,7 +226,6 @@ test('первый запуск с защитой: ключи всей базы 
   assert.throws(() => setValue(inn, company('Другая'), '7707083893'), DUP);
   // накопленный дубль правится как обычно
   db.prepare('UPDATE contacts SET name=?,phone=? WHERE id=?').run('Иван Петров', '+7 (999) 111-22-33', b);
-  assert.ok(a);
 });
 
 test('«Почта 2» и «Почта 3» входят в ключи: совпадение с любой из трёх почт — дубль', () => {
@@ -221,5 +241,4 @@ test('«Почта 2» и «Почта 3» входят в ключи: совп�
   assert.throws(() => db.prepare('INSERT INTO contacts (name,email2) VALUES (?,?)').run('Олег', 'a@x.ru'), DUP);
   const free = contact('Пётр', '', 'free@x.ru');
   assert.throws(() => db.prepare('UPDATE contacts SET email3=? WHERE id=?').run('c@x.ru', free), DUP);
-  assert.equal(findDuplicate(db, 'contact', { email: 'D@x.ru' })?.by, 'email');
 });

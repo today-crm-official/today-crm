@@ -1,8 +1,8 @@
 # Telegram в своей установке
 
 Переписка Telegram попадает в «Диалоги» CRM: рабочие аккаунты сотрудников (личные чаты и выбранные группы) и боты.
-Ответ уходит из CRM в тот же чат Telegram. Подключает их коннектор Telegram — отдельная программа рядом с CRM в том
-же образе Docker. Память CRM он не тратит, сессии Telegram и ключ к ним хранит в своём томе, отдельно от базы CRM.
+Ответ уходит из CRM в тот же чат Telegram. Подключает их коннектор Telegram — отдельная программа рядом с CRM,
+у неё свой образ Docker. Память CRM он не тратит, сессии Telegram и ключ к ним хранит в своём томе, отдельно от базы CRM.
 Наружу коннектор ничего не открывает: страницу подключения браузер получает через CRM (`/telegram/`), события CRM
 идут коннектору по внутренней сети Docker.
 
@@ -19,7 +19,7 @@
    TELEGRAM_API_HASH=<API Hash с my.telegram.org>
    ```
 
-3. Выполните `docker compose up -d --build`. Появится контейнер `telegram`; в журнале
+3. Выполните `docker compose up -d`. Появится контейнер `telegram`; в журнале
    (`docker compose logs telegram`) — строка «Коннектор Telegram: CRM http://today-crm:3001…».
 4. Войдите в CRM владельцем и откройте «Настройки → Данные → Telegram» (или «Настроить Telegram» в «Диалогах»).
 
@@ -52,9 +52,9 @@ docker run --rm -v today-crm_today-crm-telegram:/from:ro -v "$PWD":/to alpine \
 
 ## Обновление
 
-Коннектор работает на том же образе, что и CRM. При сборке из исходников (`docker compose up -d --build`) и при
-обновлении из настроек ([UPDATES.md](../UPDATES.md)) он перезапускается вместе с CRM. Подключения после перезапуска
-восстанавливаются сами; если нужен повторный вход, страница подключения скажет об этом.
+Коннектор лежит в образе CRM и перезапускается вместе с ней: и при обновлении вручную (`docker compose up -d`),
+и при обновлении из настроек ([UPDATES.md](../UPDATES.md)). Подключения после перезапуска восстанавливаются сами; если нужен
+повторный вход, страница подключения скажет об этом.
 
 ## Telegram через VPN
 
@@ -105,8 +105,26 @@ docker run --rm -v today-crm_today-crm-telegram:/from:ro -v "$PWD":/to alpine \
 
 ## Без Docker
 
-Коннектор — `node connectors/telegram/serve.mjs` из папки CRM после `npm ci --prefix connectors/telegram --omit=dev`.
-Ему нужны адреса: `TELEGRAM_CRM_URL=http://127.0.0.1:3001`, `TELEGRAM_HOOK_URL=http://127.0.0.1:3088` и папка
+Для коннектора нужен Node.js 24.3 или новее. База у него своя, на SQLite из самого Node.js.
+
+Для постоянной работы рекомендуем собирать коннектор один раз при установке и после каждого
+обновления. В [замере запуска](../dev/rust-port.md#время-запуска-и-память) он занял примерно на
+52 МиБ меньше памяти. Выполните в корне проекта при подготовке версии, до запуска CRM.
+
+```sh
+npm ci --include=dev
+npm ci --prefix connectors/telegram --include=dev --ignore-scripts
+npm run build:telegram
+```
+
+Запускайте как прежде, командой `node connectors/telegram/serve.mjs`. Она использует
+`connectors/telegram/dist/`. Сохраните этот каталог целиком, включая файлы карт и
+`sources.sha256`. Если исходники изменились, команда потребует повторить `npm run build:telegram`.
+
+Без каталога сборки коннектор запускает исходники TypeScript и расходует больше памяти.
+Для такого запуска достаточно `npm ci --prefix connectors/telegram --omit=dev --ignore-scripts`.
+
+Коннектору нужны адреса `TELEGRAM_CRM_URL=http://127.0.0.1:3001`, `TELEGRAM_HOOK_URL=http://127.0.0.1:3088` и папка
 `TELEGRAM_DATA_DIR` для базы и ключа. CRM — `TODAY_CRM_TELEGRAM_PORTAL=1`,
 `TODAY_CRM_TELEGRAM_URL=http://127.0.0.1:3087`, `TODAY_CRM_TELEGRAM_HOOKS=http://127.0.0.1:3088` и
 `TODAY_CRM_WEBHOOK_ALLOWED_HOSTS=127.0.0.1`. Порты 3087 и 3088 наружу не открывайте.

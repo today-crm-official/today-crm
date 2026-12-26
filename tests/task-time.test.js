@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { isUpcomingTask, taskBoardSchedule } from '../src/task-time.js';
+import { isUpcomingTask, taskBoardSchedule } from '../src/task-time.ts';
 
 // срок задачи: локальное время (год, месяц с нуля, день, час)
 const dueAt = (year, month, day, hour) => new Date(year, month, day, hour).toISOString();

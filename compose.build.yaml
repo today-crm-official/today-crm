@@ -1,0 +1,13 @@
+# today CRM из исходников этой папки, со своими правками: нужно около 4 ГБ памяти и 6 ГБ диска. Обычной установке
+# этот файл не нужен, compose.yaml берёт готовый образ выпуска. В .env этой папки (Telegram — перед этим файлом):
+#   COMPOSE_FILE=compose.yaml:compose.build.yaml
+#   TODAY_CRM_IMAGE=today-crm:local
+# Запуск и каждое обновление: docker compose up -d --build
+services:
+  today-crm:
+    image: ${TODAY_CRM_IMAGE:?для сборки из исходников укажите в .env TODAY_CRM_IMAGE=today-crm:local}
+    build:
+      context: .
+      dockerfile: Dockerfile
+      # как в образе выпуска: CRM и коннектор Telegram вместе
+      target: bundle

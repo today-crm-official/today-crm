@@ -6,19 +6,17 @@
 // запрос на страницу карточек по частичному индексу idx_deal_communications_unseen
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import Database from 'better-sqlite3';
 import { startApi, uniq } from './api-harness.mjs';
-import { keyPrefix, newKeyToken, sha256 } from '../server/integrations/api-keys.js';
+import { oldToRights, roleForRights, keyPrefix, newKeyToken, sha256 } from './crm-kit.mjs';
+import { planOf, sqlTrace } from './sql-trace.mjs';
 
 // адрес вебхука подключения — на 127.0.0.1; доставки в тесте нет (обработчик очереди выключен)
 process.env.TODAY_CRM_WEBHOOK_ALLOWED_HOSTS = '127.0.0.1';
 
-const api = await startApi('comms-seen');
+const trace = sqlTrace();
+const api = await startApi('comms-seen', trace.env);
 const { db, admin, owner, stages, base } = api;
 const activeStage = stages.find(stage => stage.kind === 'active');
-const live = await import('../server/comms/live.js');
-const { UNSEEN_CARDS_SQL } = await import('../server/comms/chat.js');
-const { oldToRights, roleForRights } = await import('../server/access/migrate.js');
 
 // --- данные ---
 
@@ -224,7 +222,7 @@ test('seen гасит новые у всех сотрудников', async () =
     ok: true,
     seen: 0,
   });
-  assert.equal(live.liveStats().ring > 0, true);
+  assert.equal((await second.client.get('/comms/wait')).last, wait.last);
 });
 
 test('ответ из CRM гасит новые разговора', async () => {
@@ -264,44 +262,31 @@ test('счётчик карточек — один запрос на стран�
   const quiet = dealOf();
   await bridgeMessage(dealId, contact.phone, { text: 'Первое' });
   await bridgeMessage(dealId, contact.phone, { text: 'Второе' });
-  // запросы, выполненные сервером: у всех выражений better-sqlite3 общий прототип
-  const probe = new Database(':memory:');
-  const proto = Object.getPrototypeOf(probe.prepare('SELECT 1'));
-  probe.close();
-  const original = proto.all;
-  let runs = 0;
-  proto.all = function (...args) {
-    if (this.source === UNSEEN_CARDS_SQL) runs++;
-    return original.apply(this, args);
-  };
-  try {
-    const board = await first.client.get(`/deals/board?pipeline_id=${activeStage.pipeline_id}&per=200`);
-    assert.equal(runs, 1, 'доска: один запрос новых на все карточки');
-    const cards = board.stages.flatMap(stage => stage.items);
-    const card = cards.find(item => item.id === dealId);
-    assert.equal(card.comms_unseen.count, 2);
-    assert.equal(card.comms_unseen.channel, 'whatsapp');
-    assert.ok(card.comms_unseen.oldest);
-    assert.equal(cards.find(item => item.id === quiet.dealId).comms_unseen, null);
-    runs = 0;
-    const column = await first.client.get(
-      `/deals?pipeline_id=${activeStage.pipeline_id}&stage_id=${activeStage.id}&order=board&limit=100&offset=0`,
-    );
-    assert.equal(runs, 1, 'страница колонки: один запрос новых');
-    assert.equal(column.find(item => item.id === dealId).comms_unseen.count, 2);
-  } finally {
-    proto.all = original;
-  }
+  // запрос новых, как его выполнил сервер: seen_at IS NULL по списку сделок страницы
+  const unseen = () => trace.take().filter(sql => /deal_communications/.test(sql) && /seen_at IS NULL/.test(sql));
+  trace.take();
+  const board = await first.client.get(`/deals/board?pipeline_id=${activeStage.pipeline_id}&per=200`);
+  const [UNSEEN_CARDS_SQL, ...more] = unseen();
+  assert.ok(UNSEEN_CARDS_SQL, 'запроса новых нет в журнале');
+  assert.deepEqual(more, [], 'доска: один запрос новых на все карточки');
+  const cards = board.stages.flatMap(stage => stage.items);
+  const card = cards.find(item => item.id === dealId);
+  assert.equal(card.comms_unseen.count, 2);
+  assert.equal(card.comms_unseen.channel, 'whatsapp');
+  assert.ok(card.comms_unseen.oldest);
+  assert.equal(cards.find(item => item.id === quiet.dealId).comms_unseen, null);
+  const column = await first.client.get(
+    `/deals?pipeline_id=${activeStage.pipeline_id}&stage_id=${activeStage.id}&order=board&limit=100&offset=0`,
+  );
+  assert.equal(unseen().length, 1, 'страница колонки: один запрос новых');
+  assert.equal(column.find(item => item.id === dealId).comms_unseen.count, 2);
   // без see.notes новых на карточке нет
   const hidden = await noNotes.client.get(
     `/deals?pipeline_id=${activeStage.pipeline_id}&stage_id=${activeStage.id}&order=board&limit=100&offset=0`,
   );
   assert.equal(hidden.find(item => item.id === dealId).comms_unseen, null);
   // план: частичный индекс новых по номеру сделки
-  const plan = db
-    .prepare('EXPLAIN QUERY PLAN ' + UNSEEN_CARDS_SQL)
-    .all({ ids: JSON.stringify([dealId]) })
-    .map(row => row.detail);
+  const plan = planOf(db, UNSEEN_CARDS_SQL);
   assert.ok(
     plan.some(line => /^SEARCH \w+ USING (COVERING )?INDEX idx_deal_communications_unseen \(deal_id=\?\)/.test(line)),
     plan.join(' | '),

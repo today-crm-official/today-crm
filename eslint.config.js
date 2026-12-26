@@ -1,11 +1,15 @@
 import js from '@eslint/js';
 import globals from 'globals';
 import reactHooks from 'eslint-plugin-react-hooks';
+import tseslint from 'typescript-eslint';
+
+const unused = ['error', { argsIgnorePattern: '^_', ignoreRestSiblings: true }];
 
 export default [
   {
     ignores: [
       'dist',
+      'connectors/telegram/dist',
       'data',
       'node_modules',
       'vendor',
@@ -13,9 +17,8 @@ export default [
       'playwright-report',
       '.explore.mjs',
       '.steps.js',
-      // сборки настольного приложения
-      'desktop/out',
-      'desktop/release',
+      // сборка серверной части на Rust
+      'rust/target',
     ],
   },
   js.configs.recommended,
@@ -23,19 +26,38 @@ export default [
     rules: {
       // пустой catch — осознанное «по возможности»: localStorage, разбор JSON с запасным значением, буфер обмена
       'no-empty': ['error', { allowEmptyCatch: true }],
-      // _next — четвёртый аргумент обработчика ошибок Express; { лишнее, ...остальное } — способ убрать поле
-      'no-unused-vars': ['error', { argsIgnorePattern: '^_', ignoreRestSiblings: true }],
+      // { лишнее, ...остальное } — способ убрать поле
+      'no-unused-vars': unused,
     },
   },
   {
-    files: ['src/**/*.{js,jsx}'],
+    files: ['src/**/*.{js,jsx,ts,tsx}'],
     languageOptions: { globals: globals.browser, parserOptions: { ecmaFeatures: { jsx: true } } },
     plugins: { 'react-hooks': reactHooks },
     rules: { 'react-hooks/rules-of-hooks': 'error', 'react-hooks/exhaustive-deps': 'error' },
   },
   {
+    files: ['src/**/*.{ts,tsx}', 'connectors/telegram/*.ts'],
+    languageOptions: { parser: tseslint.parser },
+    plugins: { '@typescript-eslint': tseslint.plugin },
+    rules: {
+      // Имена типов и параметры сигнатур проверяют TypeScript и правило с поддержкой типов.
+      'no-undef': 'off',
+      'no-unused-vars': 'off',
+      '@typescript-eslint/no-unused-vars': unused,
+      '@typescript-eslint/no-explicit-any': 'error',
+    },
+  },
+  {
+    files: ['connectors/telegram/*.ts'],
+    rules: {
+      // Правило TypeScript отличает перегрузки запросов к CRM от повторного объявления функции.
+      'no-redeclare': 'off',
+      '@typescript-eslint/no-redeclare': 'error',
+    },
+  },
+  {
     files: [
-      'server/**/*.js',
       'scripts/**/*.mjs',
       'deploy/**/*.mjs',
       'connectors/**/*.mjs',

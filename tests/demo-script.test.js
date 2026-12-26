@@ -2,6 +2,7 @@
 // прокси отдаёт CRM с готовой сессией, в режиме «только просмотр» запись закрыта, большие и лишние тела отклоняются.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { createServer } from 'node:net';
@@ -30,7 +31,11 @@ async function startDemo(env = {}) {
     env: { ...process.env, DEMO_PORT: String(port), DEMO_HOST: '127.0.0.1', ...env },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
-  after(() => child.kill('SIGKILL'));
+  // обычная остановка: демо само гасит свою программу CRM, после SIGKILL она осталась бы работать
+  after(async () => {
+    if (child.exitCode !== null || !child.kill('SIGTERM')) return;
+    await once(child, 'exit');
+  });
   let log = '';
   await new Promise((done, failed) => {
     const timer = setTimeout(() => failed(new Error('демо не поднялось за 60 с:\n' + log)), 60_000);

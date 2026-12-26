@@ -1,0 +1,1466 @@
+{
+  "new": {
+    "summary": {
+      "строк": 6,
+      "воронка создана": true,
+      "компаний новых": 3,
+      "компаний найдено": 1,
+      "контактов новых": 2,
+      "контактов найдено": 2,
+      "сделок": 4,
+      "пропущено (уже есть)": 1,
+      "по этапам": {
+        "База": 1,
+        "Закрыто и не реализовано": 1,
+        "Пишем": 2
+      },
+      "записано": true
+    },
+    "db": {
+      "pipelines": [
+        {
+          "id": 1,
+          "name": "Воронка — новые лиды",
+          "sort_order": 0,
+          "archived_at": null,
+          "group_id": null
+        },
+        {
+          "id": 2,
+          "name": "Образец",
+          "sort_order": 5,
+          "archived_at": null,
+          "group_id": null
+        },
+        {
+          "id": 3,
+          "name": "Мероприятие",
+          "sort_order": 5,
+          "archived_at": null,
+          "group_id": null
+        },
+        {
+          "id": 4,
+          "name": "Новая воронка",
+          "sort_order": 3,
+          "archived_at": null,
+          "group_id": null
+        }
+      ],
+      "stages": [
+        {
+          "id": 1,
+          "pipeline_id": 1,
+          "name": "Новый лид",
+          "color": "#f6ef9c",
+          "sort_order": 0,
+          "kind": "active"
+        },
+        {
+          "id": 2,
+          "pipeline_id": 1,
+          "name": "Взят в работу",
+          "color": "#f5e768",
+          "sort_order": 1,
+          "kind": "active"
+        },
+        {
+          "id": 3,
+          "pipeline_id": 1,
+          "name": "Лид квалифицирован",
+          "color": "#ecd679",
+          "sort_order": 2,
+          "kind": "active"
+        },
+        {
+          "id": 4,
+          "pipeline_id": 1,
+          "name": "Встреча назначена",
+          "color": "#bcd3f6",
+          "sort_order": 3,
+          "kind": "active"
+        },
+        {
+          "id": 5,
+          "pipeline_id": 1,
+          "name": "Встреча проведена + КП отправлено",
+          "color": "#a8d8e4",
+          "sort_order": 4,
+          "kind": "active"
+        },
+        {
+          "id": 6,
+          "pipeline_id": 1,
+          "name": "Переговоры",
+          "color": "#b9d5ef",
+          "sort_order": 5,
+          "kind": "active"
+        },
+        {
+          "id": 7,
+          "pipeline_id": 1,
+          "name": "Отправлен счёт",
+          "color": "#cdbfe9",
+          "sort_order": 6,
+          "kind": "active"
+        },
+        {
+          "id": 8,
+          "pipeline_id": 1,
+          "name": "Согласование договора",
+          "color": "#b7d9b1",
+          "sort_order": 7,
+          "kind": "active"
+        },
+        {
+          "id": 9,
+          "pipeline_id": 1,
+          "name": "Успешно реализовано",
+          "color": "#a9ddb1",
+          "sort_order": 8,
+          "kind": "won"
+        },
+        {
+          "id": 10,
+          "pipeline_id": 1,
+          "name": "Закрыто и не реализовано",
+          "color": "#e8b7b7",
+          "sort_order": 9,
+          "kind": "lost"
+        },
+        {
+          "id": 11,
+          "pipeline_id": 2,
+          "name": "База",
+          "color": "#abcdef",
+          "sort_order": 0,
+          "kind": "active"
+        },
+        {
+          "id": 12,
+          "pipeline_id": 2,
+          "name": "найти тг",
+          "color": "#abcdef",
+          "sort_order": 1,
+          "kind": "active"
+        },
+        {
+          "id": 13,
+          "pipeline_id": 2,
+          "name": "Пишем",
+          "color": "#abcdef",
+          "sort_order": 2,
+          "kind": "active"
+        },
+        {
+          "id": 14,
+          "pipeline_id": 2,
+          "name": "Успешно реализовано",
+          "color": "#abcdef",
+          "sort_order": 3,
+          "kind": "won"
+        },
+        {
+          "id": 15,
+          "pipeline_id": 2,
+          "name": "Закрыто и не реализовано",
+          "color": "#abcdef",
+          "sort_order": 4,
+          "kind": "lost"
+        },
+        {
+          "id": 16,
+          "pipeline_id": 3,
+          "name": "найти тг",
+          "color": "#abcdef",
+          "sort_order": 0,
+          "kind": "active"
+        },
+        {
+          "id": 17,
+          "pipeline_id": 3,
+          "name": "Пишем",
+          "color": "#abcdef",
+          "sort_order": 1,
+          "kind": "active"
+        },
+        {
+          "id": 18,
+          "pipeline_id": 4,
+          "name": "База",
+          "color": "#abcdef",
+          "sort_order": 0,
+          "kind": "active"
+        },
+        {
+          "id": 19,
+          "pipeline_id": 4,
+          "name": "найти тг",
+          "color": "#abcdef",
+          "sort_order": 1,
+          "kind": "active"
+        },
+        {
+          "id": 20,
+          "pipeline_id": 4,
+          "name": "Пишем",
+          "color": "#abcdef",
+          "sort_order": 2,
+          "kind": "active"
+        },
+        {
+          "id": 21,
+          "pipeline_id": 4,
+          "name": "Успешно реализовано",
+          "color": "#abcdef",
+          "sort_order": 3,
+          "kind": "won"
+        },
+        {
+          "id": 22,
+          "pipeline_id": 4,
+          "name": "Закрыто и не реализовано",
+          "color": "#abcdef",
+          "sort_order": 4,
+          "kind": "lost"
+        }
+      ],
+      "custom_fields": [
+        {
+          "id": 1,
+          "entity_type": "contact",
+          "name": "tg",
+          "field_type": "text",
+          "options_json": "[]",
+          "sort_order": 0,
+          "api_only": 0
+        },
+        {
+          "id": 2,
+          "entity_type": "contact",
+          "name": "день рождения",
+          "field_type": "date",
+          "options_json": "[]",
+          "sort_order": 0,
+          "api_only": 0
+        },
+        {
+          "id": 3,
+          "entity_type": "company",
+          "name": "ИНН",
+          "field_type": "text",
+          "options_json": "[]",
+          "sort_order": 0,
+          "api_only": 0
+        },
+        {
+          "id": 4,
+          "entity_type": "deal",
+          "name": "Группа",
+          "field_type": "select",
+          "options_json": "[\"Север\",\"Юг\"]",
+          "sort_order": 0,
+          "api_only": 0
+        }
+      ],
+      "custom_field_values": [
+        {
+          "field_id": 1,
+          "entity_id": 2,
+          "value": "@anna_p"
+        },
+        {
+          "field_id": 3,
+          "entity_id": 1,
+          "value": "7701234567"
+        },
+        {
+          "field_id": 4,
+          "entity_id": 5,
+          "value": "Север"
+        },
+        {
+          "field_id": 4,
+          "entity_id": 6,
+          "value": "Север"
+        },
+        {
+          "field_id": 4,
+          "entity_id": 7,
+          "value": "Юг"
+        }
+      ],
+      "companies": [
+        {
+          "id": 1,
+          "name": "Ромашка",
+          "owner_id": 1,
+          "website": "",
+          "address": "",
+          "phone": "",
+          "email": "",
+          "notes": "",
+          "tags": "",
+          "deleted_at": null,
+          "email2": "",
+          "email3": "",
+          "duplicate_ok": 0
+        },
+        {
+          "id": 2,
+          "name": "Лютик",
+          "owner_id": 1,
+          "website": "",
+          "address": "",
+          "phone": "",
+          "email": "",
+          "notes": "",
+          "tags": "",
+          "deleted_at": null,
+          "email2": "",
+          "email3": "",
+          "duplicate_ok": 0
+        },
+        {
+          "id": 3,
+          "name": "Одуванчик",
+          "owner_id": 1,
+          "website": "",
+          "address": "",
+          "phone": "",
+          "email": "",
+          "notes": "",
+          "tags": "",
+          "deleted_at": null,
+          "email2": "",
+          "email3": "",
+          "duplicate_ok": 0
+        }
+      ],
+      "contacts": [
+        {
+          "id": 1,
+          "name": "Анна Старая",
+          "company_id": null,
+          "owner_id": 1,
+          "phone": "+7 (916) 111-22-33",
+          "email": "",
+          "position": "",
+          "notes": "",
+          "tags": "",
+          "deleted_at": null,
+          "work_phone": "",
+          "email2": "",
+          "email3": "",
+          "duplicate_ok": 0
+        },
+        {
+          "id": 2,
+          "name": "Анна Петрова",
+          "company_id": 1,
+          "owner_id": 1,
+          "phone": "+7 (916) 123-45-67",
+          "email": "",
+          "position": "",
+          "notes": "",
+          "tags": "",
+          "deleted_at": null,
+          "work_phone": "",
+          "email2": "",
+          "email3": "",
+          "duplicate_ok": 0
+        },
+        {
+          "id": 3,
+          "name": "Иван Сидоров",
+          "company_id": 1,
+          "owner_id": 1,
+          "phone": "",
+          "email": "",
+          "position": "",
+          "notes": "",
+          "tags": "",
+          "deleted_at": null,
+          "work_phone": "",
+          "email2": "",
+          "email3": "",
+          "duplicate_ok": 0
+        }
+      ],
+      "deals": [
+        {
+          "id": 1,
+          "name": "Ромашка — Анна Старая",
+          "stage_id": 12,
+          "company_id": null,
+          "contact_id": 1,
+          "owner_id": 1,
+          "price": 0,
+          "source": "",
+          "tags": "",
+          "description": "",
+          "loss_reason": "",
+          "deleted_at": null,
+          "board_position": null,
+          "created_by": null,
+          "updated_by": null
+        },
+        {
+          "id": 2,
+          "name": "Мероприятие — Анна Старая",
+          "stage_id": 16,
+          "company_id": null,
+          "contact_id": 1,
+          "owner_id": 1,
+          "price": 0,
+          "source": "",
+          "tags": "",
+          "description": "",
+          "loss_reason": "",
+          "deleted_at": null,
+          "board_position": null,
+          "created_by": null,
+          "updated_by": null
+        },
+        {
+          "id": 3,
+          "name": "Лютик — Иван",
+          "stage_id": 12,
+          "company_id": null,
+          "contact_id": null,
+          "owner_id": 1,
+          "price": 0,
+          "source": "",
+          "tags": "",
+          "description": "",
+          "loss_reason": "",
+          "deleted_at": null,
+          "board_position": null,
+          "created_by": null,
+          "updated_by": null
+        },
+        {
+          "id": 4,
+          "name": "Закрытая — Пётр",
+          "stage_id": 14,
+          "company_id": null,
+          "contact_id": null,
+          "owner_id": 1,
+          "price": 0,
+          "source": "",
+          "tags": "",
+          "description": "",
+          "loss_reason": "",
+          "deleted_at": null,
+          "board_position": null,
+          "created_by": null,
+          "updated_by": null
+        },
+        {
+          "id": 5,
+          "name": "Ромашка — Анна Петрова",
+          "stage_id": 18,
+          "company_id": 1,
+          "contact_id": 2,
+          "owner_id": 1,
+          "price": 1500,
+          "source": "",
+          "tags": "таблица, Тест",
+          "description": "",
+          "loss_reason": "",
+          "deleted_at": null,
+          "board_position": null,
+          "created_by": 1,
+          "updated_by": 1
+        },
+        {
+          "id": 6,
+          "name": "Ромашка — Иван Сидоров",
+          "stage_id": 22,
+          "company_id": 1,
+          "contact_id": 3,
+          "owner_id": 1,
+          "price": 0,
+          "source": "",
+          "tags": "таблица, Тест",
+          "description": "",
+          "loss_reason": "Не устроили условия",
+          "deleted_at": null,
+          "board_position": null,
+          "created_by": 1,
+          "updated_by": 1
+        },
+        {
+          "id": 7,
+          "name": "Лютик — Анна Петрова",
+          "stage_id": 20,
+          "company_id": 2,
+          "contact_id": 2,
+          "owner_id": 1,
+          "price": 70000,
+          "source": "",
+          "tags": "таблица, Тест",
+          "description": "",
+          "loss_reason": "",
+          "deleted_at": null,
+          "board_position": null,
+          "created_by": 1,
+          "updated_by": 1
+        },
+        {
+          "id": 8,
+          "name": "Одуванчик — Старая Анна",
+          "stage_id": 20,
+          "company_id": 3,
+          "contact_id": 1,
+          "owner_id": 1,
+          "price": 0,
+          "source": "",
+          "tags": "таблица, Тест",
+          "description": "",
+          "loss_reason": "",
+          "deleted_at": null,
+          "board_position": null,
+          "created_by": 1,
+          "updated_by": 1
+        }
+      ],
+      "deal_contacts": [
+        {
+          "deal_id": 1,
+          "contact_id": 1
+        },
+        {
+          "deal_id": 2,
+          "contact_id": 1
+        },
+        {
+          "deal_id": 5,
+          "contact_id": 2
+        },
+        {
+          "deal_id": 6,
+          "contact_id": 3
+        },
+        {
+          "deal_id": 7,
+          "contact_id": 2
+        },
+        {
+          "deal_id": 8,
+          "contact_id": 1
+        }
+      ],
+      "notes": [
+        {
+          "id": 1,
+          "deal_id": 5,
+          "user_id": 1,
+          "body": "Заметка: просила перезвонить",
+          "pinned": 0,
+          "attachments_json": "[]"
+        },
+        {
+          "id": 2,
+          "deal_id": 8,
+          "user_id": 1,
+          "body": "Заметка: Город",
+          "pinned": 0,
+          "attachments_json": "[]"
+        }
+      ],
+      "activity": [
+        {
+          "id": 1,
+          "deal_id": 5,
+          "user_id": 1,
+          "event": "Сделка создана: загрузка из таблицы"
+        },
+        {
+          "id": 2,
+          "deal_id": 6,
+          "user_id": 1,
+          "event": "Сделка создана: загрузка из таблицы"
+        },
+        {
+          "id": 3,
+          "deal_id": 7,
+          "user_id": 1,
+          "event": "Сделка создана: загрузка из таблицы"
+        },
+        {
+          "id": 4,
+          "deal_id": 8,
+          "user_id": 1,
+          "event": "Сделка создана: загрузка из таблицы"
+        }
+      ],
+      "entity_activity": [
+        {
+          "id": 1,
+          "entity_type": "company",
+          "entity_id": 1,
+          "user_id": 1,
+          "event": "Компания создана из таблицы"
+        },
+        {
+          "id": 2,
+          "entity_type": "contact",
+          "entity_id": 2,
+          "user_id": 1,
+          "event": "Контакт создан из таблицы"
+        },
+        {
+          "id": 3,
+          "entity_type": "contact",
+          "entity_id": 3,
+          "user_id": 1,
+          "event": "Контакт создан из таблицы"
+        },
+        {
+          "id": 4,
+          "entity_type": "company",
+          "entity_id": 2,
+          "user_id": 1,
+          "event": "Компания создана из таблицы"
+        },
+        {
+          "id": 5,
+          "entity_type": "company",
+          "entity_id": 3,
+          "user_id": 1,
+          "event": "Компания создана из таблицы"
+        }
+      ],
+      "deal_stage_history": [
+        {
+          "id": 1,
+          "deal_id": 1,
+          "from_pipeline_id": null,
+          "from_stage_id": null,
+          "from_stage_name": null,
+          "to_pipeline_id": 2,
+          "to_stage_id": 12,
+          "to_stage_name": "найти тг",
+          "user_id": null
+        },
+        {
+          "id": 2,
+          "deal_id": 2,
+          "from_pipeline_id": null,
+          "from_stage_id": null,
+          "from_stage_name": null,
+          "to_pipeline_id": 3,
+          "to_stage_id": 16,
+          "to_stage_name": "найти тг",
+          "user_id": null
+        },
+        {
+          "id": 3,
+          "deal_id": 3,
+          "from_pipeline_id": null,
+          "from_stage_id": null,
+          "from_stage_name": null,
+          "to_pipeline_id": 2,
+          "to_stage_id": 12,
+          "to_stage_name": "найти тг",
+          "user_id": null
+        },
+        {
+          "id": 4,
+          "deal_id": 4,
+          "from_pipeline_id": null,
+          "from_stage_id": null,
+          "from_stage_name": null,
+          "to_pipeline_id": 2,
+          "to_stage_id": 14,
+          "to_stage_name": "Успешно реализовано",
+          "user_id": null
+        },
+        {
+          "id": 5,
+          "deal_id": 5,
+          "from_pipeline_id": null,
+          "from_stage_id": null,
+          "from_stage_name": null,
+          "to_pipeline_id": 4,
+          "to_stage_id": 18,
+          "to_stage_name": "База",
+          "user_id": 1
+        },
+        {
+          "id": 6,
+          "deal_id": 6,
+          "from_pipeline_id": null,
+          "from_stage_id": null,
+          "from_stage_name": null,
+          "to_pipeline_id": 4,
+          "to_stage_id": 22,
+          "to_stage_name": "Закрыто и не реализовано",
+          "user_id": 1
+        },
+        {
+          "id": 7,
+          "deal_id": 7,
+          "from_pipeline_id": null,
+          "from_stage_id": null,
+          "from_stage_name": null,
+          "to_pipeline_id": 4,
+          "to_stage_id": 20,
+          "to_stage_name": "Пишем",
+          "user_id": 1
+        },
+        {
+          "id": 8,
+          "deal_id": 8,
+          "from_pipeline_id": null,
+          "from_stage_id": null,
+          "from_stage_name": null,
+          "to_pipeline_id": 4,
+          "to_stage_id": 20,
+          "to_stage_name": "Пишем",
+          "user_id": 1
+        }
+      ],
+      "deal_field_history": []
+    },
+    "repeat": {
+      "строк": 6,
+      "воронка создана": false,
+      "компаний новых": 0,
+      "компаний найдено": 0,
+      "контактов новых": 0,
+      "контактов найдено": 0,
+      "сделок": 0,
+      "пропущено (уже есть)": 5,
+      "по этапам": {},
+      "записано": true
+    }
+  },
+  "update": {
+    "summary": {
+      "строк": 3,
+      "сделок найдено": 4,
+      "переведено": 3,
+      "уже на этапе": 0,
+      "закрытые пропущены": 1,
+      "тег поставлен": 3,
+      "этапы созданы": [
+        {
+          "воронка": 2,
+          "этап": 18
+        },
+        {
+          "воронка": 3,
+          "этап": 19
+        }
+      ],
+      "контактов создано": 1,
+      "полей контакта дописано": 4,
+      "полей уже было": 1,
+      "строки без сделок": [],
+      "строки": [
+        {
+          "строка": 1,
+          "сделки": [
+            {
+              "сделка": 1,
+              "было": "найти тг",
+              "контакт": 1
+            },
+            {
+              "сделка": 2,
+              "было": "найти тг",
+              "контакт": 1
+            }
+          ]
+        },
+        {
+          "строка": 2,
+          "сделки": [
+            {
+              "сделка": 3,
+              "было": "найти тг",
+              "контакт": 2
+            }
+          ]
+        },
+        {
+          "строка": 3,
+          "сделки": []
+        }
+      ],
+      "записано": true
+    },
+    "db": {
+      "pipelines": [
+        {
+          "id": 1,
+          "name": "Воронка — новые лиды",
+          "sort_order": 0,
+          "archived_at": null,
+          "group_id": null
+        },
+        {
+          "id": 2,
+          "name": "Образец",
+          "sort_order": 5,
+          "archived_at": null,
+          "group_id": null
+        },
+        {
+          "id": 3,
+          "name": "Мероприятие",
+          "sort_order": 5,
+          "archived_at": null,
+          "group_id": null
+        }
+      ],
+      "stages": [
+        {
+          "id": 1,
+          "pipeline_id": 1,
+          "name": "Новый лид",
+          "color": "#f6ef9c",
+          "sort_order": 0,
+          "kind": "active"
+        },
+        {
+          "id": 2,
+          "pipeline_id": 1,
+          "name": "Взят в работу",
+          "color": "#f5e768",
+          "sort_order": 1,
+          "kind": "active"
+        },
+        {
+          "id": 3,
+          "pipeline_id": 1,
+          "name": "Лид квалифицирован",
+          "color": "#ecd679",
+          "sort_order": 2,
+          "kind": "active"
+        },
+        {
+          "id": 4,
+          "pipeline_id": 1,
+          "name": "Встреча назначена",
+          "color": "#bcd3f6",
+          "sort_order": 3,
+          "kind": "active"
+        },
+        {
+          "id": 5,
+          "pipeline_id": 1,
+          "name": "Встреча проведена + КП отправлено",
+          "color": "#a8d8e4",
+          "sort_order": 4,
+          "kind": "active"
+        },
+        {
+          "id": 6,
+          "pipeline_id": 1,
+          "name": "Переговоры",
+          "color": "#b9d5ef",
+          "sort_order": 5,
+          "kind": "active"
+        },
+        {
+          "id": 7,
+          "pipeline_id": 1,
+          "name": "Отправлен счёт",
+          "color": "#cdbfe9",
+          "sort_order": 6,
+          "kind": "active"
+        },
+        {
+          "id": 8,
+          "pipeline_id": 1,
+          "name": "Согласование договора",
+          "color": "#b7d9b1",
+          "sort_order": 7,
+          "kind": "active"
+        },
+        {
+          "id": 9,
+          "pipeline_id": 1,
+          "name": "Успешно реализовано",
+          "color": "#a9ddb1",
+          "sort_order": 8,
+          "kind": "won"
+        },
+        {
+          "id": 10,
+          "pipeline_id": 1,
+          "name": "Закрыто и не реализовано",
+          "color": "#e8b7b7",
+          "sort_order": 9,
+          "kind": "lost"
+        },
+        {
+          "id": 11,
+          "pipeline_id": 2,
+          "name": "База",
+          "color": "#abcdef",
+          "sort_order": 0,
+          "kind": "active"
+        },
+        {
+          "id": 12,
+          "pipeline_id": 2,
+          "name": "найти тг",
+          "color": "#abcdef",
+          "sort_order": 1,
+          "kind": "active"
+        },
+        {
+          "id": 13,
+          "pipeline_id": 2,
+          "name": "Пишем",
+          "color": "#abcdef",
+          "sort_order": 3,
+          "kind": "active"
+        },
+        {
+          "id": 14,
+          "pipeline_id": 2,
+          "name": "Успешно реализовано",
+          "color": "#abcdef",
+          "sort_order": 4,
+          "kind": "won"
+        },
+        {
+          "id": 15,
+          "pipeline_id": 2,
+          "name": "Закрыто и не реализовано",
+          "color": "#abcdef",
+          "sort_order": 5,
+          "kind": "lost"
+        },
+        {
+          "id": 16,
+          "pipeline_id": 3,
+          "name": "найти тг",
+          "color": "#abcdef",
+          "sort_order": 0,
+          "kind": "active"
+        },
+        {
+          "id": 17,
+          "pipeline_id": 3,
+          "name": "Пишем",
+          "color": "#abcdef",
+          "sort_order": 2,
+          "kind": "active"
+        },
+        {
+          "id": 18,
+          "pipeline_id": 2,
+          "name": "нашли тг",
+          "color": "#abcdef",
+          "sort_order": 2,
+          "kind": "active"
+        },
+        {
+          "id": 19,
+          "pipeline_id": 3,
+          "name": "нашли тг",
+          "color": "#abcdef",
+          "sort_order": 1,
+          "kind": "active"
+        }
+      ],
+      "custom_fields": [
+        {
+          "id": 1,
+          "entity_type": "contact",
+          "name": "tg",
+          "field_type": "text",
+          "options_json": "[]",
+          "sort_order": 0,
+          "api_only": 0
+        },
+        {
+          "id": 2,
+          "entity_type": "contact",
+          "name": "день рождения",
+          "field_type": "date",
+          "options_json": "[]",
+          "sort_order": 0,
+          "api_only": 0
+        },
+        {
+          "id": 3,
+          "entity_type": "company",
+          "name": "ИНН",
+          "field_type": "text",
+          "options_json": "[]",
+          "sort_order": 0,
+          "api_only": 0
+        },
+        {
+          "id": 4,
+          "entity_type": "deal",
+          "name": "Группа",
+          "field_type": "select",
+          "options_json": "[]",
+          "sort_order": 0,
+          "api_only": 0
+        }
+      ],
+      "custom_field_values": [
+        {
+          "field_id": 1,
+          "entity_id": 1,
+          "value": "@anna"
+        },
+        {
+          "field_id": 2,
+          "entity_id": 1,
+          "value": "1990-03-12"
+        }
+      ],
+      "companies": [],
+      "contacts": [
+        {
+          "id": 1,
+          "name": "Анна Старая",
+          "company_id": null,
+          "owner_id": 1,
+          "phone": "+7 (916) 111-22-33",
+          "email": "anna@example.test",
+          "position": "",
+          "notes": "",
+          "tags": "",
+          "deleted_at": null,
+          "work_phone": "",
+          "email2": "",
+          "email3": "",
+          "duplicate_ok": 0
+        },
+        {
+          "id": 2,
+          "name": "Иван",
+          "company_id": null,
+          "owner_id": 1,
+          "phone": "",
+          "email": "",
+          "position": "",
+          "notes": "",
+          "tags": "",
+          "deleted_at": null,
+          "work_phone": "+7 (495) 123-45-67",
+          "email2": "",
+          "email3": "",
+          "duplicate_ok": 0
+        }
+      ],
+      "deals": [
+        {
+          "id": 1,
+          "name": "Ромашка — Анна Старая",
+          "stage_id": 18,
+          "company_id": null,
+          "contact_id": 1,
+          "owner_id": 1,
+          "price": 0,
+          "source": "",
+          "tags": "обновлено_3дек",
+          "description": "",
+          "loss_reason": "",
+          "deleted_at": null,
+          "board_position": null,
+          "created_by": null,
+          "updated_by": 1
+        },
+        {
+          "id": 2,
+          "name": "Мероприятие — Анна Старая",
+          "stage_id": 19,
+          "company_id": null,
+          "contact_id": 1,
+          "owner_id": 1,
+          "price": 0,
+          "source": "",
+          "tags": "обновлено_3дек",
+          "description": "",
+          "loss_reason": "",
+          "deleted_at": null,
+          "board_position": null,
+          "created_by": null,
+          "updated_by": 1
+        },
+        {
+          "id": 3,
+          "name": "Лютик — Иван",
+          "stage_id": 18,
+          "company_id": null,
+          "contact_id": 2,
+          "owner_id": 1,
+          "price": 0,
+          "source": "",
+          "tags": "обновлено_3дек",
+          "description": "",
+          "loss_reason": "",
+          "deleted_at": null,
+          "board_position": null,
+          "created_by": null,
+          "updated_by": 1
+        },
+        {
+          "id": 4,
+          "name": "Закрытая — Пётр",
+          "stage_id": 14,
+          "company_id": null,
+          "contact_id": null,
+          "owner_id": 1,
+          "price": 0,
+          "source": "",
+          "tags": "",
+          "description": "",
+          "loss_reason": "",
+          "deleted_at": null,
+          "board_position": null,
+          "created_by": null,
+          "updated_by": null
+        }
+      ],
+      "deal_contacts": [
+        {
+          "deal_id": 1,
+          "contact_id": 1
+        },
+        {
+          "deal_id": 2,
+          "contact_id": 1
+        },
+        {
+          "deal_id": 3,
+          "contact_id": 2
+        }
+      ],
+      "notes": [],
+      "activity": [
+        {
+          "id": 1,
+          "deal_id": 1,
+          "user_id": 1,
+          "event": "Этап изменён: нашли тг"
+        },
+        {
+          "id": 2,
+          "deal_id": 2,
+          "user_id": 1,
+          "event": "Этап изменён: нашли тг"
+        },
+        {
+          "id": 3,
+          "deal_id": 3,
+          "user_id": 1,
+          "event": "Этап изменён: нашли тг"
+        }
+      ],
+      "entity_activity": [
+        {
+          "id": 1,
+          "entity_type": "contact",
+          "entity_id": 1,
+          "user_id": 1,
+          "event": "Дописано из таблицы: почта, tg, день рождения"
+        },
+        {
+          "id": 2,
+          "entity_type": "contact",
+          "entity_id": 2,
+          "user_id": 1,
+          "event": "Контакт создан из таблицы"
+        },
+        {
+          "id": 3,
+          "entity_type": "contact",
+          "entity_id": 2,
+          "user_id": 1,
+          "event": "Дописано из таблицы: рабочий телефон"
+        }
+      ],
+      "deal_stage_history": [
+        {
+          "id": 1,
+          "deal_id": 1,
+          "from_pipeline_id": null,
+          "from_stage_id": null,
+          "from_stage_name": null,
+          "to_pipeline_id": 2,
+          "to_stage_id": 12,
+          "to_stage_name": "найти тг",
+          "user_id": null
+        },
+        {
+          "id": 2,
+          "deal_id": 2,
+          "from_pipeline_id": null,
+          "from_stage_id": null,
+          "from_stage_name": null,
+          "to_pipeline_id": 3,
+          "to_stage_id": 16,
+          "to_stage_name": "найти тг",
+          "user_id": null
+        },
+        {
+          "id": 3,
+          "deal_id": 3,
+          "from_pipeline_id": null,
+          "from_stage_id": null,
+          "from_stage_name": null,
+          "to_pipeline_id": 2,
+          "to_stage_id": 12,
+          "to_stage_name": "найти тг",
+          "user_id": null
+        },
+        {
+          "id": 4,
+          "deal_id": 4,
+          "from_pipeline_id": null,
+          "from_stage_id": null,
+          "from_stage_name": null,
+          "to_pipeline_id": 2,
+          "to_stage_id": 14,
+          "to_stage_name": "Успешно реализовано",
+          "user_id": null
+        },
+        {
+          "id": 5,
+          "deal_id": 1,
+          "from_pipeline_id": 2,
+          "from_stage_id": 12,
+          "from_stage_name": "найти тг",
+          "to_pipeline_id": 2,
+          "to_stage_id": 18,
+          "to_stage_name": "нашли тг",
+          "user_id": 1
+        },
+        {
+          "id": 6,
+          "deal_id": 2,
+          "from_pipeline_id": 3,
+          "from_stage_id": 16,
+          "from_stage_name": "найти тг",
+          "to_pipeline_id": 3,
+          "to_stage_id": 19,
+          "to_stage_name": "нашли тг",
+          "user_id": 1
+        },
+        {
+          "id": 7,
+          "deal_id": 3,
+          "from_pipeline_id": 2,
+          "from_stage_id": 12,
+          "from_stage_name": "найти тг",
+          "to_pipeline_id": 2,
+          "to_stage_id": 18,
+          "to_stage_name": "нашли тг",
+          "user_id": 1
+        }
+      ],
+      "deal_field_history": [
+        {
+          "id": 1,
+          "deal_id": 1,
+          "field": "tags",
+          "old_value": "",
+          "new_value": "обновлено_3дек",
+          "user_id": 1
+        },
+        {
+          "id": 2,
+          "deal_id": 2,
+          "field": "tags",
+          "old_value": "",
+          "new_value": "обновлено_3дек",
+          "user_id": 1
+        },
+        {
+          "id": 3,
+          "deal_id": 3,
+          "field": "tags",
+          "old_value": "",
+          "new_value": "обновлено_3дек",
+          "user_id": 1
+        },
+        {
+          "id": 4,
+          "deal_id": 3,
+          "field": "contact",
+          "old_value": null,
+          "new_value": "2",
+          "user_id": 1
+        }
+      ]
+    },
+    "repeat": {
+      "строк": 3,
+      "сделок найдено": 4,
+      "переведено": 0,
+      "уже на этапе": 3,
+      "закрытые пропущены": 1,
+      "тег поставлен": 0,
+      "этапы созданы": [],
+      "контактов создано": 0,
+      "полей контакта дописано": 0,
+      "полей уже было": 5,
+      "строки без сделок": [],
+      "строки": [
+        {
+          "строка": 1,
+          "сделки": [
+            {
+              "сделка": 1,
+              "было": "нашли тг",
+              "контакт": 1
+            },
+            {
+              "сделка": 2,
+              "было": "нашли тг",
+              "контакт": 1
+            }
+          ]
+        },
+        {
+          "строка": 2,
+          "сделки": [
+            {
+              "сделка": 3,
+              "было": "нашли тг",
+              "контакт": 2
+            }
+          ]
+        },
+        {
+          "строка": 3,
+          "сделки": []
+        }
+      ],
+      "записано": true
+    }
+  },
+  "caseCompanies": 2,
+  "strict": {
+    "price": 150050,
+    "date": "2026-02-30",
+    "loss": "",
+    "dash": 1
+  },
+  "telegram": {
+    "preview": {
+      "строк": 3,
+      "воронка создана": true,
+      "компаний новых": 2,
+      "компаний найдено": 1,
+      "контактов новых": 2,
+      "контактов найдено": 1,
+      "сделок": 3,
+      "пропущено (уже есть)": 0,
+      "по этапам": {
+        "База": 1,
+        "Закрыто и не реализовано": 1,
+        "Пишем": 1
+      },
+      "записано": false
+    },
+    "create": {
+      "строк": 3,
+      "воронка создана": true,
+      "компаний новых": 2,
+      "компаний найдено": 1,
+      "контактов новых": 2,
+      "контактов найдено": 1,
+      "сделок": 3,
+      "пропущено (уже есть)": 0,
+      "по этапам": {
+        "База": 1,
+        "Закрыто и не реализовано": 1,
+        "Пишем": 1
+      },
+      "записано": true
+    },
+    "duplicate": {
+      "строк": 3,
+      "воронка создана": false,
+      "компаний новых": 0,
+      "компаний найдено": 0,
+      "контактов новых": 0,
+      "контактов найдено": 0,
+      "сделок": 0,
+      "пропущено (уже есть)": 3,
+      "по этапам": {},
+      "записано": true
+    },
+    "update": {
+      "строк": 2,
+      "сделок найдено": 2,
+      "переведено": 2,
+      "уже на этапе": 0,
+      "закрытые пропущены": 0,
+      "тег поставлен": 2,
+      "этапы созданы": [
+        {
+          "воронка": 3,
+          "этап": 21
+        }
+      ],
+      "контактов создано": 0,
+      "полей контакта дописано": 2,
+      "полей уже было": 1,
+      "строки без сделок": ["Кто-то другой"],
+      "строки": [
+        {
+          "строка": 1,
+          "сделки": [
+            {
+              "сделка": 1,
+              "было": "База",
+              "контакт": 1
+            },
+            {
+              "сделка": 3,
+              "было": "Пишем",
+              "контакт": 1
+            }
+          ]
+        }
+      ],
+      "записано": true
+    },
+    "repeat": {
+      "строк": 2,
+      "сделок найдено": 2,
+      "переведено": 0,
+      "уже на этапе": 2,
+      "закрытые пропущены": 0,
+      "тег поставлен": 0,
+      "этапы созданы": [],
+      "контактов создано": 0,
+      "полей контакта дописано": 0,
+      "полей уже было": 3,
+      "строки без сделок": ["Кто-то другой"],
+      "строки": [
+        {
+          "строка": 1,
+          "сделки": [
+            {
+              "сделка": 1,
+              "было": "нашла тг",
+              "контакт": 1
+            },
+            {
+              "сделка": 3,
+              "было": "нашла тг",
+              "контакт": 1
+            }
+          ]
+        }
+      ],
+      "записано": true
+    }
+  }
+}

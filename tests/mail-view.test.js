@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { replySubject as sharedReplySubject } from '../src/mail-subject.js';
+import { replySubject as sharedReplySubject } from '../src/mail-subject.ts';
 import {
   mailDraftFor,
   parseAddressInput,
@@ -11,7 +11,7 @@ import {
   replySubject,
   splitQuote,
   threadNote,
-} from '../src/mail-view.js';
+} from '../src/mail-view.ts';
 
 test('цитата: «>», «пишет:», «On … wrote:», «-----Original Message-----»', () => {
   assert.deepEqual(splitQuote('Да, начинаем.\n\n> Можно с 15?\n> Ирина'), {
@@ -56,9 +56,6 @@ test('ответ: отправителю; всем — без своего ящ�
 });
 
 test('тема ответа, подпись цепочки, адреса руками', () => {
-  assert.equal(replySubject('КП'), 'Re: КП');
-  assert.equal(replySubject('Re: КП'), 'Re: КП');
-  assert.equal(replySubject(''), '');
   assert.equal(threadNote({ thread_count: 1 }), '');
   assert.equal(threadNote({ thread_count: 3, thread_subject: 'КП' }), 'ответ в переписке «КП», 3 письма');
   assert.equal(threadNote({ thread_count: 3, thread_subject: 'КП', thread_first: true }), '');
@@ -90,16 +87,10 @@ test('окно чата: «Ответить» — ровно на выбранн
 // правило темы одно — у браузера и у сервера (до этого «Fwd:», «AW:» и пустая тема расходились)
 test('тема ответа: одно правило для браузера и сервера', () => {
   assert.equal(replySubject, sharedReplySubject, 'браузер берёт общее правило');
-  const actions = readFileSync(new URL('../server/comms/actions.js', import.meta.url), 'utf8');
-  assert.match(actions, /import \{ replySubject \} from '\.\.\/\.\.\/src\/mail-subject\.js'/);
-  assert.doesNotMatch(actions, /(const|function) replySubject\b/, 'у сервера нет своего правила');
-  assert.equal(replySubject('  Счёт   на оплату '), 'Re: Счёт на оплату');
-  assert.equal(replySubject('RE: Счёт'), 'RE: Счёт');
-  assert.equal(replySubject('Ответ: Счёт'), 'Ответ: Счёт');
-  assert.equal(replySubject('AW: Rechnung'), 'AW: Rechnung');
-  assert.equal(replySubject('Re[2]: Счёт'), 'Re[2]: Счёт');
-  assert.equal(replySubject('Fwd: Счёт'), 'Re: Fwd: Счёт');
-  assert.equal(replySubject('Reestr'), 'Re: Reestr', '«Re» в начале слова — не приставка');
+  // те же примеры проверяет сервер: rust/crates/crm-core/src/comms/mail.rs, subjects_and_cuts
+  const examples = new URL('../rust/crates/crm-core/fixtures/reply-subjects.json', import.meta.url);
+  for (const [subject, expected] of JSON.parse(readFileSync(examples, 'utf8')))
+    assert.equal(replySubject(subject), expected, subject);
   assert.equal(replySubject(null), '');
   assert.equal(replySubject('я'.repeat(300)).length, 255);
 });

@@ -1,22 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { dueFrom } from '../server/triggers.js';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { cookieClient, openServer } from './api-harness.mjs';
 
-test('today CRM: срок триггера — дни, рабочие дни, время по Москве', () => {
-  const fri = new Date('2026-11-20T09:00:00Z'); // пятница, 12:00 МСК
-  assert.equal(dueFrom({ due_days: 1, due_mode: 'days', due_time: '11:00' }, fri).due_at, '2026-11-21T08:00:00.000Z');
-  assert.equal(
-    dueFrom({ due_days: 1, due_mode: 'workdays', due_time: '11:00' }, fri).due_at,
-    '2026-11-23T08:00:00.000Z',
-  );
-  const allDay = dueFrom({ due_days: 0, due_mode: 'days', due_time: '' }, fri);
-  assert.equal(allDay.all_day, 1);
-  assert.equal(allDay.due_at, '2026-11-20T20:59:00.000Z');
-});
+// Срок задачи триггера (дни, рабочие дни, время по Москве) — rust/crates/crm-core/src/records/enter.rs
 
 test('today CRM: несколько триггеров на этап, без движения, применить к текущим', async () => {
-  const { db, runIdleNow, base, close } = await openServer('triggers');
+  // проверка «без движения» — раз в 50 мс вместо часа
+  const { db, base, close } = await openServer('triggers', { TODAY_CRM_IDLE_TICK_MS: '50' });
   const request = cookieClient(base);
   try {
     const admin = await request('/setup', 'POST', {
@@ -105,13 +96,18 @@ test('today CRM: несколько триггеров на этап, без д�
       },
       201,
     );
-    const future = new Date(Date.now() + 4 * 86400000);
-    assert.ok(runIdleNow(future) >= 1);
-    assert.equal(
-      db.prepare("SELECT COUNT(*) n FROM tasks WHERE deal_id=? AND title='Тишина — пингануть'").get(auto.id).n,
-      1,
-    );
-    assert.equal(runIdleNow(future), 0, 'повторно не срабатывает, пока открыта задача');
+    const silent = () =>
+      db.prepare("SELECT COUNT(*) n FROM tasks WHERE deal_id=? AND title='Тишина — пингануть'").get(auto.id).n;
+    await sleep(300);
+    assert.equal(silent(), 0, 'сделка только что двигалась');
+    // сделка стоит на этапе четвёртый день
+    db.exec(`UPDATE deals SET created_at=datetime('now','-4 days'),updated_at=datetime('now','-4 days') WHERE id=${auto.id};
+      UPDATE deal_stage_history SET created_at=datetime('now','-4 days') WHERE deal_id=${auto.id};
+      UPDATE tasks SET created_at=datetime('now','-4 days') WHERE deal_id=${auto.id}`);
+    for (let i = 0; i < 100 && !silent(); i++) await sleep(50);
+    assert.equal(silent(), 1);
+    await sleep(300);
+    assert.equal(silent(), 1, 'повторно не срабатывает, пока открыта задача');
     // применить к текущим
     const result = await request(`/triggers/${idle.id}/apply`, 'POST');
     assert.equal(result.total, 1);

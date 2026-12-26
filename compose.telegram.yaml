@@ -16,9 +16,8 @@ services:
       TODAY_CRM_WEBHOOK_ALLOWED_HOSTS: telegram${TODAY_CRM_WEBHOOK_ALLOWED_HOSTS:+,${TODAY_CRM_WEBHOOK_ALLOWED_HOSTS}}
 
   telegram:
-    # тот же образ, что у CRM: и после сборки из исходников, и с обновлением из настроек (TODAY_CRM_IMAGE).
-    # Обновлятор перезапускает его вместе с CRM
-    image: ${TODAY_CRM_IMAGE:-today-crm:local}
+    # строка та же, что у CRM в compose.yaml: по одинаковому образу обновлятор перезапускает их вместе
+    image: ${TODAY_CRM_IMAGE:-ghcr.io/today-crm-official/today-crm:0.5.0}
     command: ['node', 'connectors/telegram/serve.mjs']
     restart: unless-stopped
     depends_on: [today-crm]

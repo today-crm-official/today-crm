@@ -3,8 +3,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { startServer } from './access-helpers.mjs';
-import { computeReport } from '../server/reports.js';
-import { screenReport } from '../server/report-screen.js';
 
 const t = await startServer('access-stage3');
 const { db, call, login, owner, newRole, newUser, setRole, newGroup, setGroup } = t;
@@ -74,17 +72,21 @@ test('вкладки отчётов: только «Контроль» — tab=c
 });
 
 test('без вкладки — как раньше: у кого все три права, ответ совпадает с прежним; у роли «Контроль» — 403', async () => {
-  const args = { pipelineIds: [pipe.id], from, to, ownerIds: [], drill: '', scope: 'all', lang: 'ru' };
   const r = await report(owner);
   assert.equal(r.status, 200);
-  // снимок прежнего ответа: тот же расчёт на тех же данных, целиком
-  assert.deepEqual(r.body, JSON.parse(JSON.stringify(computeReport(db, args))));
+  // целый ответ — те же части, что вкладки отдают по одной
+  for (const tab of ['ceo', 'rop', 'control']) {
+    const part = await report(owner, '&tab=' + tab);
+    assert.equal(part.status, 200);
+    for (const [key, value] of Object.entries(part.body)) assert.deepEqual(r.body[key], value, `${tab}: ${key}`);
+  }
   assert.ok('ceo' in r.body && 'funnel' in r.body && 'control_people' in r.body && 'roles' in r.body);
   // экранный ответ частями без вкладки — прежний экранный ответ целиком
   const parts = await report(owner, '&parts=1');
   assert.equal(parts.status, 200);
-  const old = screenReport(computeReport(db, args), parts.body.rows_token).payload;
-  assert.deepEqual(parts.body, JSON.parse(new TextDecoder().decode(old)));
+  assert.ok(parts.body.rows_token);
+  for (const key of ['ceo', 'funnel', 'period', 'roles', 'settings'])
+    assert.deepEqual(parts.body[key], r.body[key], key);
   // сотрудник со всеми тремя правами без администратора — тоже целиком
   const allThree = await staff(
     await newRole({ name: 'Три отчёта', deal_scope: 'all', rights: ['reports.ceo', 'reports.rop', 'reports.control'] }),
